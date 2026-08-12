@@ -24,7 +24,6 @@ import com.devzyden.pedodevandroid.util.reliability.ReliabilitySettingsNavigator
 import com.devzyden.pedodevandroid.util.reliability.ReliabilityStatusProvider
 import kotlinx.coroutines.launch
 import java.text.NumberFormat
-import com.devzyden.pedodevandroid.worker.StepRecoveryScheduler
 
 class MainActivity : AppCompatActivity() {
 
@@ -188,13 +187,8 @@ class MainActivity : AppCompatActivity() {
             this,
         )
 
-        StepRecoveryScheduler.scheduleForTesting(
-            applicationContext,
-        )
-
         viewModel.initializeTracking()
-    }
-    private fun requestPermissionsAndStartTracking() {
+    }    private fun requestPermissionsAndStartTracking() {
 
         if (!hasActivityRecognitionPermission()) {
             requestActivityRecognitionPermission()
@@ -234,16 +228,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun enableTracking() {
 
-        trackingPreference.trackingEnabled = true
+        trackingPreference.trackingEnabled =
+            true
 
         viewModel.initializeTracking()
 
         StepTrackingForegroundService.start(
             this,
-        )
-
-        StepRecoveryScheduler.scheduleForTesting(
-            applicationContext,
         )
 
         updateReliabilityCard()

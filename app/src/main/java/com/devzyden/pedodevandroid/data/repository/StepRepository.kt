@@ -28,12 +28,20 @@ class StepRepository(
         stepDataStore.stepState
 
     fun isSupported(): Boolean {
-        return sensorManager.getDefaultSensor(
-            Sensor.TYPE_STEP_COUNTER,
-        ) != null
+
+        return sensorManager
+            .getDefaultSensor(
+                Sensor.TYPE_STEP_COUNTER,
+            ) != null
     }
 
     suspend fun ensureToday() {
+
         stepDataStore.ensureToday()
+    }
+
+    suspend fun getTodaySteps(): Int {
+
+        return stepDataStore.getSteps()
     }
 }
