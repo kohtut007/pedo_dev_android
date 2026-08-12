@@ -13,12 +13,11 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.devzyden.pedodevandroid.R
-import com.devzyden.pedodevandroid.data.activity.ActivityTransitionManager
+import com.devzyden.pedodevandroid.data.activity.VehicleActivityFilter
 import com.devzyden.pedodevandroid.data.preference.TrackingPreference
 import com.devzyden.pedodevandroid.data.step.StepDataStore
 import com.devzyden.pedodevandroid.data.step.StepDebugInfo
 import com.devzyden.pedodevandroid.data.step.StepSensorTracker
-import com.devzyden.pedodevandroid.data.step.StepValidationMode
 import com.devzyden.pedodevandroid.ui.home.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,8 +43,8 @@ class StepTrackingForegroundService :
     private lateinit var stepSensorTracker:
             StepSensorTracker
 
-    private lateinit var activityTransitionManager:
-            ActivityTransitionManager
+    private lateinit var vehicleActivityFilter:
+            VehicleActivityFilter
 
     private lateinit var trackingPreference:
             TrackingPreference
@@ -54,7 +53,7 @@ class StepTrackingForegroundService :
         0
 
     private var currentStatus =
-        "Step tracking active"
+        "Starting step tracking…"
 
     private var debugInfo =
         StepDebugInfo()
@@ -62,21 +61,30 @@ class StepTrackingForegroundService :
     override fun onCreate() {
         super.onCreate()
 
+        createNotificationChannel()
+
         stepDataStore =
             StepDataStore(
                 applicationContext,
             )
 
-        stepSensorTracker =
-            StepSensorTracker(
-                context = applicationContext,
-                stepDataStore = stepDataStore,
-                listener = this,
+        vehicleActivityFilter =
+            VehicleActivityFilter(
+                applicationContext,
             )
 
-        activityTransitionManager =
-            ActivityTransitionManager(
-                applicationContext,
+        stepSensorTracker =
+            StepSensorTracker(
+                context =
+                    applicationContext,
+                stepDataStore =
+                    stepDataStore,
+                shouldRejectMovement = {
+                    vehicleActivityFilter
+                        .isVehicleMovement
+                },
+                listener =
+                    this,
             )
 
         trackingPreference =
@@ -84,7 +92,16 @@ class StepTrackingForegroundService :
                 applicationContext,
             )
 
-        createNotificationChannel()
+        /*
+         * Promote immediately.
+         *
+         * Sensor setup must not delay foreground promotion.
+         */
+        startAsForeground(
+            steps = 0,
+            status =
+                "Starting step tracking…",
+        )
 
         observeStepState()
     }
@@ -108,11 +125,6 @@ class StepTrackingForegroundService :
         trackingPreference.trackingEnabled =
             true
 
-        startAsForeground(
-            steps = currentSteps,
-            status = "Starting step tracking…",
-        )
-
         serviceScope.launch {
 
             stepDataStore.ensureToday()
@@ -121,33 +133,53 @@ class StepTrackingForegroundService :
                 stepDataStore.getSteps()
 
             updateNotification(
-                steps = currentSteps,
-                status = currentStatus,
+                steps =
+                    currentSteps,
+                status =
+                    currentStatus,
             )
         }
 
-        startActivityValidation()
+        /*
+         * Optional negative vehicle filter.
+         *
+         * Failure must not prevent step counting.
+         */
+        vehicleActivityFilter.start()
 
-        startStepSensorTracking()
+        /*
+         * Primary step engine.
+         */
+        val sensorStarted =
+            stepSensorTracker.start()
 
+        if (sensorStarted) {
+
+            currentStatus =
+                "Step tracking active"
+
+        } else {
+
+            currentStatus =
+                "Step sensor registration failed"
+        }
+
+        updateNotification(
+            steps =
+                currentSteps,
+            status =
+                currentStatus,
+        )
+
+        /*
+         * Same recovery intent as Stepsy:
+         * request restart if Android later kills service.
+         *
+         * This is still best-effort, not a guarantee
+         * against OEM force-stop behavior.
+         */
         return START_STICKY
     }
-
-    override fun onDestroy() {
-
-        activityTransitionManager.stop()
-
-        stepSensorTracker.release()
-
-        serviceScope.cancel()
-
-        super.onDestroy()
-    }
-
-    override fun onBind(
-        intent: Intent?,
-    ): IBinder? =
-        null
 
     override fun onStepsChanged(
         steps: Int,
@@ -166,8 +198,10 @@ class StepTrackingForegroundService :
             }
 
         updateNotification(
-            steps = currentSteps,
-            status = currentStatus,
+            steps =
+                currentSteps,
+            status =
+                currentStatus,
         )
     }
 
@@ -179,8 +213,10 @@ class StepTrackingForegroundService :
             message
 
         updateNotification(
-            steps = currentSteps,
-            status = currentStatus,
+            steps =
+                currentSteps,
+            status =
+                currentStatus,
         )
     }
 
@@ -190,8 +226,10 @@ class StepTrackingForegroundService :
             "Step sensor unavailable"
 
         updateNotification(
-            steps = currentSteps,
-            status = currentStatus,
+            steps =
+                currentSteps,
+            status =
+                currentStatus,
         )
     }
 
@@ -203,92 +241,11 @@ class StepTrackingForegroundService :
             info
 
         updateNotification(
-            steps = currentSteps,
-            status = currentStatus,
+            steps =
+                currentSteps,
+            status =
+                currentStatus,
         )
-    }
-
-    private fun startActivityValidation() {
-
-        if (
-            !activityTransitionManager
-                .isGooglePlayServicesAvailable()
-        ) {
-
-            serviceScope.launch {
-
-                stepDataStore.setValidationMode(
-                    StepValidationMode
-                        .STEP_COUNTER_FALLBACK,
-                )
-
-                currentStatus =
-                    "Step tracking active"
-
-                updateNotification(
-                    steps = currentSteps,
-                    status = currentStatus,
-                )
-            }
-
-            return
-        }
-
-        serviceScope.launch {
-
-            stepDataStore.setValidationMode(
-                StepValidationMode
-                    .ACTIVITY_TRANSITION,
-            )
-        }
-
-        activityTransitionManager.start(
-            onSuccess = {
-
-                currentStatus =
-                    "Activity validation active"
-
-                updateNotification(
-                    steps = currentSteps,
-                    status = currentStatus,
-                )
-            },
-            onError = {
-
-                serviceScope.launch {
-
-                    stepDataStore.setValidationMode(
-                        StepValidationMode
-                            .STEP_COUNTER_FALLBACK,
-                    )
-
-                    currentStatus =
-                        "Step tracking active"
-
-                    updateNotification(
-                        steps = currentSteps,
-                        status = currentStatus,
-                    )
-                }
-            },
-        )
-    }
-
-    private fun startStepSensorTracking() {
-
-        val started =
-            stepSensorTracker.start()
-
-        if (!started) {
-
-            currentStatus =
-                "Step sensor unavailable"
-
-            updateNotification(
-                steps = currentSteps,
-                status = currentStatus,
-            )
-        }
     }
 
     private fun observeStepState() {
@@ -303,8 +260,10 @@ class StepTrackingForegroundService :
                         state.steps
 
                     updateNotification(
-                        steps = currentSteps,
-                        status = currentStatus,
+                        steps =
+                            currentSteps,
+                        status =
+                            currentStatus,
                     )
                 }
         }
@@ -315,7 +274,7 @@ class StepTrackingForegroundService :
         trackingPreference.trackingEnabled =
             false
 
-        activityTransitionManager.stop()
+        vehicleActivityFilter.stop()
 
         stepSensorTracker.stop()
 
@@ -326,6 +285,22 @@ class StepTrackingForegroundService :
         stopSelf()
     }
 
+    override fun onDestroy() {
+
+        vehicleActivityFilter.stop()
+
+        stepSensorTracker.release()
+
+        serviceScope.cancel()
+
+        super.onDestroy()
+    }
+
+    override fun onBind(
+        intent: Intent?,
+    ): IBinder? =
+        null
+
     private fun startAsForeground(
         steps: Int,
         status: String,
@@ -333,13 +308,15 @@ class StepTrackingForegroundService :
 
         val notification =
             buildNotification(
-                steps = steps,
-                status = status,
+                steps =
+                    steps,
+                status =
+                    status,
             )
 
         if (
             Build.VERSION.SDK_INT >=
-            Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+            Build.VERSION_CODES.Q
         ) {
 
             startForeground(
@@ -363,16 +340,18 @@ class StepTrackingForegroundService :
         status: String,
     ) {
 
-        val notificationManager =
+        val manager =
             getSystemService(
                 Context.NOTIFICATION_SERVICE,
             ) as NotificationManager
 
-        notificationManager.notify(
+        manager.notify(
             NOTIFICATION_ID,
             buildNotification(
-                steps = steps,
-                status = status,
+                steps =
+                    steps,
+                status =
+                    status,
             ),
         )
     }
@@ -385,25 +364,21 @@ class StepTrackingForegroundService :
         val safeSteps =
             steps.coerceAtLeast(0)
 
-        val formattedSteps =
+        val formatted =
             NumberFormat
                 .getIntegerInstance()
                 .format(
                     safeSteps,
                 )
 
-        val contentTitle =
-            "$formattedSteps / 8,000 steps"
+        val title =
+            "$formatted / 8,000 steps"
 
-        val contentText =
+        val normalText =
             when {
 
                 safeSteps >= DAILY_GOAL -> {
-                    "Goal reached. Spin is ready."
-                }
-
-                status.isBlank() -> {
-                    "Step tracking active"
+                    "Daily goal reached"
                 }
 
                 else -> {
@@ -411,34 +386,40 @@ class StepTrackingForegroundService :
                 }
             }
 
-        val notificationBody =
+        val expandedText =
             if (DEBUG_SENSOR_NOTIFICATION) {
-                buildDebugNotificationText(
-                    contentTitle = contentTitle,
-                    contentText = contentText,
+
+                buildDebugText(
+                    title =
+                        title,
+                    status =
+                        normalText,
                 )
+
             } else {
-                "$contentTitle\n$contentText"
+
+                "$title\n$normalText"
             }
 
-        return NotificationCompat.Builder(
-            this,
-            CHANNEL_ID,
-        )
+        return NotificationCompat
+            .Builder(
+                this,
+                CHANNEL_ID,
+            )
             .setSmallIcon(
                 R.drawable.ic_steps_24,
             )
             .setContentTitle(
-                contentTitle,
+                title,
             )
             .setContentText(
-                contentText,
+                normalText,
             )
             .setStyle(
                 NotificationCompat
                     .BigTextStyle()
                     .bigText(
-                        notificationBody,
+                        expandedText,
                     ),
             )
             .setProgress(
@@ -452,10 +433,12 @@ class StepTrackingForegroundService :
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setCategory(
-                NotificationCompat.CATEGORY_STATUS,
+                NotificationCompat
+                    .CATEGORY_STATUS,
             )
             .setPriority(
-                NotificationCompat.PRIORITY_LOW,
+                NotificationCompat
+                    .PRIORITY_LOW,
             )
             .setContentIntent(
                 openAppPendingIntent(),
@@ -468,70 +451,71 @@ class StepTrackingForegroundService :
             .build()
     }
 
-    private fun buildDebugNotificationText(
-        contentTitle: String,
-        contentText: String,
+    private fun buildDebugText(
+        title: String,
+        status: String,
     ): String {
 
         return buildString {
 
-            append(
-                contentTitle,
-            )
+            append(title)
 
             append("\n")
-            append(
-                contentText,
-            )
+            append(status)
 
             append("\n\n")
+            append("DEBUG")
+
+            append("\nRegistered: ")
             append(
-                "DEBUG SENSOR INFO",
+                debugInfo.registered,
             )
 
-            append("\n")
+            append("\nSensor: ")
             append(
-                "Registered: ${debugInfo.registered}",
+                debugInfo.sensorName,
             )
 
-            append("\n")
+            append("\nVendor: ")
             append(
-                "Sensor: ${debugInfo.sensorName}",
+                debugInfo.sensorVendor,
             )
 
-            append("\n")
+            append("\nRaw: ")
             append(
-                "Raw: ${debugInfo.rawCounter ?: "-"}",
+                debugInfo.rawCounter
+                    ?: "-",
             )
 
-            append("\n")
+            append("\nPrevious: ")
             append(
-                "Prev: ${debugInfo.previousCounter ?: "-"}",
+                debugInfo.previousCounter
+                    ?: "-",
             )
 
-            append("\n")
+            append("\nDelta: ")
             append(
-                "Delta: ${debugInfo.rawDelta}",
+                debugInfo.rawDelta,
             )
 
-            append("\n")
+            append("\nAccepted: ")
             append(
-                "Mode: ${debugInfo.validationMode}",
+                debugInfo.acceptedDelta,
             )
 
-            append("\n")
+            append("\nVehicle blocked: ")
             append(
-                "Accepted: ${debugInfo.acceptedDelta}",
+                debugInfo.vehicleBlocked,
             )
 
-            append("\n")
+            append("\nTotal: ")
             append(
-                "Total: ${debugInfo.totalSteps}",
+                debugInfo.totalSteps,
             )
 
-            append("\n")
+            append("\nInfo: ")
             append(
-                "Info: ${debugInfo.status}",
+                debugInfo.status,
             )
         }
     }
@@ -590,6 +574,11 @@ class StepTrackingForegroundService :
             return
         }
 
+        val manager =
+            getSystemService(
+                Context.NOTIFICATION_SERVICE,
+            ) as NotificationManager
+
         val channel =
             NotificationChannel(
                 CHANNEL_ID,
@@ -599,19 +588,14 @@ class StepTrackingForegroundService :
             ).apply {
 
                 description =
-                    "Shows daily step tracking progress."
+                    "Daily step tracking status"
 
                 setShowBadge(
                     false,
                 )
             }
 
-        val notificationManager =
-            getSystemService(
-                Context.NOTIFICATION_SERVICE,
-            ) as NotificationManager
-
-        notificationManager.createNotificationChannel(
+        manager.createNotificationChannel(
             channel,
         )
     }
@@ -639,11 +623,6 @@ class StepTrackingForegroundService :
         private const val REQUEST_STOP_SERVICE =
             1002
 
-        /*
-         * Keep true only for MI/Xiaomi debugging.
-         *
-         * Set false before production/release.
-         */
         private const val DEBUG_SENSOR_NOTIFICATION =
             true
 
@@ -657,10 +636,11 @@ class StepTrackingForegroundService :
                     StepTrackingForegroundService::class.java,
                 )
 
-            ContextCompat.startForegroundService(
-                context,
-                intent,
-            )
+            ContextCompat
+                .startForegroundService(
+                    context,
+                    intent,
+                )
         }
     }
 }
