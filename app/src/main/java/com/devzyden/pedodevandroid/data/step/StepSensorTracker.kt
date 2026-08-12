@@ -5,6 +5,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -29,6 +30,10 @@ class StepSensorTracker(
         )
 
         fun onSensorUnavailable()
+
+        fun onDebugInfo(
+            info: StepDebugInfo,
+        )
     }
 
     private val sensorManager =
@@ -61,35 +66,67 @@ class StepSensorTracker(
             stepCounter
                 ?: run {
 
+                    listener.onDebugInfo(
+                        StepDebugInfo(
+                            registered = false,
+                            sensorName = "STEP_COUNTER unavailable",
+                            status = "Step counter unavailable",
+                        ),
+                    )
+
                     listener.onSensorUnavailable()
 
                     return false
                 }
 
         started =
-            sensorManager
-                .registerListener(
-                    this,
-                    sensor,
-                    SensorManager.SENSOR_DELAY_NORMAL,
-                )
+            sensorManager.registerListener(
+                this,
+                sensor,
+                SensorManager.SENSOR_DELAY_NORMAL,
+            )
+
+        Log.d(
+            TAG,
+            """
+            STEP_COUNTER registration
+            sensor=${sensor.name}
+            vendor=${sensor.vendor}
+            registered=$started
+            wakeUp=${sensor.isWakeUpSensor}
+            """.trimIndent(),
+        )
+
+        listener.onDebugInfo(
+            StepDebugInfo(
+                registered = started,
+                sensorName = sensor.name,
+                status =
+                    if (started) {
+                        "Waiting for sensor event"
+                    } else {
+                        "Sensor registration failed"
+                    },
+            ),
+        )
 
         if (started) {
 
             scope.launch {
 
-                stepDataStore
-                    .ensureToday()
+                stepDataStore.ensureToday()
 
                 listener.onStepsChanged(
-                    stepDataStore
-                        .getSteps(),
+                    stepDataStore.getSteps(),
                 )
             }
 
             listener.onStatusChanged(
                 "Step tracking active",
             )
+        } else {
+
+            listener.onSensorUnavailable()
         }
 
         return started
@@ -101,13 +138,22 @@ class StepSensorTracker(
             return
         }
 
-        sensorManager
-            .unregisterListener(
-                this,
-            )
+        sensorManager.unregisterListener(
+            this,
+        )
 
         started =
             false
+
+        listener.onDebugInfo(
+            StepDebugInfo(
+                registered = false,
+                sensorName =
+                    stepCounter?.name
+                        ?: "Unknown",
+                status = "Sensor stopped",
+            ),
+        )
     }
 
     fun release() {
@@ -123,6 +169,11 @@ class StepSensorTracker(
     override fun onSensorChanged(
         event: SensorEvent,
     ) {
+
+        Log.d(
+            TAG,
+            "event type=${event.sensor.type}, value=${event.values.firstOrNull()}",
+        )
 
         if (
             event.sensor.type !=
@@ -147,22 +198,35 @@ class StepSensorTracker(
 
         scope.launch {
 
-            stepDataStore
-                .ensureToday()
+            stepDataStore.ensureToday()
+
+            val validationMode =
+                stepDataStore.getValidationMode()
 
             val previousCounter =
-                stepDataStore
-                    .getLastCounterValue()
+                stepDataStore.getLastCounterValue()
 
-            /*
-             * First reading = baseline.
-             */
             if (previousCounter == null) {
 
-                stepDataStore
-                    .setLastCounterValue(
-                        currentCounter,
-                    )
+                stepDataStore.setLastCounterValue(
+                    currentCounter,
+                )
+
+                listener.onDebugInfo(
+                    StepDebugInfo(
+                        registered = started,
+                        sensorName =
+                            stepCounter?.name
+                                ?: "Unknown",
+                        rawCounter = currentCounter,
+                        previousCounter = null,
+                        rawDelta = 0,
+                        validationMode = validationMode.name,
+                        acceptedDelta = 0,
+                        totalSteps = stepDataStore.getSteps(),
+                        status = "Raw baseline initialized",
+                    ),
+                )
 
                 listener.onStatusChanged(
                     "Step counter ready",
@@ -171,19 +235,30 @@ class StepSensorTracker(
                 return@launch
             }
 
-            /*
-             * Counter dropped:
-             * normally device reboot/reset.
-             */
             if (
                 currentCounter <
                 previousCounter
             ) {
 
-                stepDataStore
-                    .setLastCounterValue(
-                        currentCounter,
-                    )
+                stepDataStore.setLastCounterValue(
+                    currentCounter,
+                )
+
+                listener.onDebugInfo(
+                    StepDebugInfo(
+                        registered = started,
+                        sensorName =
+                            stepCounter?.name
+                                ?: "Unknown",
+                        rawCounter = currentCounter,
+                        previousCounter = previousCounter,
+                        rawDelta = 0,
+                        validationMode = validationMode.name,
+                        acceptedDelta = 0,
+                        totalSteps = stepDataStore.getSteps(),
+                        status = "Counter reset detected",
+                    ),
+                )
 
                 listener.onStatusChanged(
                     "Step counter reset",
@@ -200,16 +275,28 @@ class StepSensorTracker(
                     .roundToInt()
                     .coerceAtLeast(0)
 
-            /*
-             * Always advance raw baseline so rejected
-             * movement cannot be replayed later.
-             */
-            stepDataStore
-                .setLastCounterValue(
-                    currentCounter,
-                )
+            stepDataStore.setLastCounterValue(
+                currentCounter,
+            )
 
             if (rawDelta <= 0) {
+
+                listener.onDebugInfo(
+                    StepDebugInfo(
+                        registered = started,
+                        sensorName =
+                            stepCounter?.name
+                                ?: "Unknown",
+                        rawCounter = currentCounter,
+                        previousCounter = previousCounter,
+                        rawDelta = 0,
+                        validationMode = validationMode.name,
+                        acceptedDelta = 0,
+                        totalSteps = stepDataStore.getSteps(),
+                        status = "No raw step delta",
+                    ),
+                )
+
                 return@launch
             }
 
@@ -217,6 +304,22 @@ class StepSensorTracker(
                 rawDelta >
                 MAX_RAW_DELTA
             ) {
+
+                listener.onDebugInfo(
+                    StepDebugInfo(
+                        registered = started,
+                        sensorName =
+                            stepCounter?.name
+                                ?: "Unknown",
+                        rawCounter = currentCounter,
+                        previousCounter = previousCounter,
+                        rawDelta = rawDelta,
+                        validationMode = validationMode.name,
+                        acceptedDelta = 0,
+                        totalSteps = stepDataStore.getSteps(),
+                        status = "Unusual movement ignored",
+                    ),
+                )
 
                 listener.onStatusChanged(
                     "Unusual movement ignored",
@@ -226,10 +329,25 @@ class StepSensorTracker(
             }
 
             val result =
-                stepDataStore
-                    .processRawStepDelta(
-                        rawDelta,
-                    )
+                stepDataStore.processRawStepDelta(
+                    rawDelta,
+                )
+
+            listener.onDebugInfo(
+                StepDebugInfo(
+                    registered = started,
+                    sensorName =
+                        stepCounter?.name
+                            ?: "Unknown",
+                    rawCounter = currentCounter,
+                    previousCounter = previousCounter,
+                    rawDelta = rawDelta,
+                    validationMode = validationMode.name,
+                    acceptedDelta = result.acceptedDelta,
+                    totalSteps = result.steps,
+                    status = result.status,
+                ),
+            )
 
             listener.onStepsChanged(
                 result.steps,
@@ -248,9 +366,9 @@ class StepSensorTracker(
 
     companion object {
 
-        /*
-         * Loose because STEP_COUNTER updates can batch.
-         */
+        private const val TAG =
+            "PedoSensor"
+
         private const val MAX_RAW_DELTA =
             2_000
     }

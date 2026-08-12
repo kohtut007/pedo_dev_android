@@ -1,10 +1,14 @@
 package com.devzyden.pedodevandroid.data.activity
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import androidx.annotation.RequiresPermission
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.location.ActivityRecognition
 import com.google.android.gms.location.ActivityTransition
 import com.google.android.gms.location.ActivityTransitionRequest
@@ -22,11 +26,33 @@ class ActivityTransitionManager(
             appContext,
         )
 
+    fun isGooglePlayServicesAvailable(): Boolean {
+
+        val result =
+            GoogleApiAvailability
+                .getInstance()
+                .isGooglePlayServicesAvailable(
+                    appContext,
+                )
+
+        return result ==
+                ConnectionResult.SUCCESS
+    }
+
     @SuppressLint("MissingPermission")
     fun start(
         onSuccess: () -> Unit = {},
         onError: (Throwable) -> Unit = {},
     ) {
+
+        if (!isGooglePlayServicesAvailable()) {
+            onError(
+                IllegalStateException(
+                    "Google Play services unavailable",
+                ),
+            )
+            return
+        }
 
         client
             .requestActivityTransitionUpdates(
@@ -41,12 +67,16 @@ class ActivityTransitionManager(
             }
     }
 
+    @RequiresPermission(Manifest.permission.ACTIVITY_RECOGNITION)
     fun stop() {
 
-        client
-            .removeActivityTransitionUpdates(
-                pendingIntent(),
-            )
+        if (!isGooglePlayServicesAvailable()) {
+            return
+        }
+
+        client.removeActivityTransitionUpdates(
+            pendingIntent(),
+        )
     }
 
     private fun buildRequest():

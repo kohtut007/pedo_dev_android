@@ -13,26 +13,17 @@ class ReliabilityStatusProvider(
 ) {
 
     fun getStatus(): ReliabilityStatus {
-
         return ReliabilityStatus(
-            notificationsEnabled =
-                hasNotificationPermission(),
-
-            batteryOptimizationIgnored =
-                isIgnoringBatteryOptimizations(),
-
+            notificationsEnabled = hasNotificationPermission(),
+            androidBatteryOptimizationIgnored =
+                isIgnoringAndroidBatteryOptimizations(),
             manufacturerSetupReviewed =
-                TrackingPreference(context)
-                    .reliabilitySetupShown,
+                TrackingPreference(context).reliabilitySetupShown,
         )
     }
 
     private fun hasNotificationPermission(): Boolean {
-
-        if (
-            Build.VERSION.SDK_INT <
-            Build.VERSION_CODES.TIRAMISU
-        ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             return true
         }
 
@@ -42,16 +33,14 @@ class ReliabilityStatusProvider(
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    private fun isIgnoringBatteryOptimizations(): Boolean {
-
+    private fun isIgnoringAndroidBatteryOptimizations(): Boolean {
         val powerManager =
             context.getSystemService(
                 Context.POWER_SERVICE,
             ) as PowerManager
 
-        return powerManager
-            .isIgnoringBatteryOptimizations(
-                context.packageName,
-            )
+        return powerManager.isIgnoringBatteryOptimizations(
+            context.packageName,
+        )
     }
 }

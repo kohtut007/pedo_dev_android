@@ -18,11 +18,13 @@ import com.devzyden.pedodevandroid.R
 import com.devzyden.pedodevandroid.data.preference.TrackingPreference
 import com.devzyden.pedodevandroid.data.service.StepTrackingForegroundService
 import com.devzyden.pedodevandroid.databinding.ActivityMainBinding
+import com.devzyden.pedodevandroid.util.debug.SensorDiagnostics
 import com.devzyden.pedodevandroid.util.reliability.DeviceReliabilityProvider
 import com.devzyden.pedodevandroid.util.reliability.ReliabilitySettingsNavigator
 import com.devzyden.pedodevandroid.util.reliability.ReliabilityStatusProvider
 import kotlinx.coroutines.launch
 import java.text.NumberFormat
+import com.devzyden.pedodevandroid.worker.StepRecoveryScheduler
 
 class MainActivity : AppCompatActivity() {
 
@@ -70,6 +72,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        SensorDiagnostics.log(
+            applicationContext,
+        )
 
         binding =
             ActivityMainBinding.inflate(layoutInflater)
@@ -144,6 +150,13 @@ class MainActivity : AppCompatActivity() {
             binding.cardBackgroundReliability.visibility =
                 View.GONE
         }
+
+        binding.btnConfirmManufacturerSetup.setOnClickListener {
+
+            trackingPreference.reliabilitySetupShown = true
+
+            updateReliabilityCard()
+        }
     }
 
     private fun observeUiState() {
@@ -164,25 +177,23 @@ class MainActivity : AppCompatActivity() {
     private fun restoreTrackingIfNeeded() {
 
         if (!trackingPreference.trackingEnabled) {
-            updateReliabilityCard()
             return
         }
 
         if (!hasActivityRecognitionPermission()) {
-            trackingPreference.trackingEnabled = false
-            updateReliabilityCard()
             return
         }
 
+        StepTrackingForegroundService.start(
+            this,
+        )
+
+        StepRecoveryScheduler.scheduleForTesting(
+            applicationContext,
+        )
+
         viewModel.initializeTracking()
-
-        if (hasNotificationPermission()) {
-            startForegroundServiceSafely()
-        }
-
-        updateReliabilityCard()
     }
-
     private fun requestPermissionsAndStartTracking() {
 
         if (!hasActivityRecognitionPermission()) {
@@ -227,9 +238,13 @@ class MainActivity : AppCompatActivity() {
 
         viewModel.initializeTracking()
 
-        if (hasNotificationPermission()) {
-            startForegroundServiceSafely()
-        }
+        StepTrackingForegroundService.start(
+            this,
+        )
+
+        StepRecoveryScheduler.scheduleForTesting(
+            applicationContext,
+        )
 
         updateReliabilityCard()
     }
@@ -280,67 +295,23 @@ class MainActivity : AppCompatActivity() {
         val config =
             DeviceReliabilityProvider.config()
 
-        if (!trackingPreference.trackingEnabled) {
-            binding.cardBackgroundReliability.visibility =
-                View.GONE
-
-            return
-        }
-
-        if (
-            !config.shouldRecommendSetup &&
-            trackingPreference.reliabilitySetupShown
-        ) {
-            binding.cardBackgroundReliability.visibility =
-                View.GONE
-
-            return
-        }
-
         val status =
-            reliabilityStatusProvider.getStatus()
-
-        binding.tvReliabilityTitle.text =
-            config.title
-
-        binding.tvReliabilityMessage.text =
-            config.description
+            ReliabilityStatusProvider(this)
+                .getStatus()
 
         binding.tvNotificationStatus.text =
             if (status.notificationsEnabled) {
                 "✓ Notifications enabled"
             } else {
-                "○ Notifications need attention"
+                "○ Notifications not enabled"
             }
-
-        binding.tvNotificationStatus.setTextColor(
-            ContextCompat.getColor(
-                this,
-                if (status.notificationsEnabled) {
-                    R.color.status_active
-                } else {
-                    R.color.text_secondary
-                },
-            ),
-        )
 
         binding.tvBatteryStatus.text =
-            if (status.batteryOptimizationIgnored) {
-                "✓ Battery optimization adjusted"
+            if (status.androidBatteryOptimizationIgnored) {
+                "✓ Android battery optimization adjusted"
             } else {
-                "○ Battery optimization may restrict tracking"
+                "○ Android battery optimization managed by system"
             }
-
-        binding.tvBatteryStatus.setTextColor(
-            ContextCompat.getColor(
-                this,
-                if (status.batteryOptimizationIgnored) {
-                    R.color.status_active
-                } else {
-                    R.color.text_secondary
-                },
-            ),
-        )
 
         binding.tvManufacturerChecklist.text =
             config.checklist.joinToString(
@@ -349,10 +320,13 @@ class MainActivity : AppCompatActivity() {
                 "• $item"
             }
 
-        binding.cardBackgroundReliability.visibility =
-            View.VISIBLE
+        binding.btnConfirmManufacturerSetup.text =
+            if (status.manufacturerSetupReviewed) {
+                "✓ Xiaomi background setup reviewed"
+            } else {
+                "I've completed these settings"
+            }
     }
-
     private fun render(
         state: HomeUiState,
     ) {

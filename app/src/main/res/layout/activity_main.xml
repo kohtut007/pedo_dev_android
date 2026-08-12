@@ -231,6 +231,13 @@
                     android:textSize="14sp" />
 
                 <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnConfirmManufacturerSetup"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="I've completed these settings"
+                    style="@style/Widget.Material3.Button.OutlinedButton" />
+
+                <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnReviewBackgroundSettings"
                     android:layout_width="match_parent"
                     android:layout_height="50dp"

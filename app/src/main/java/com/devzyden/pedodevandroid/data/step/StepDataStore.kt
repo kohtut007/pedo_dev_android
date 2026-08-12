@@ -28,7 +28,6 @@ class StepDataStore(
 
     val stepState: Flow<DailyStepState> =
         dataStore.data.map { preferences ->
-
             mapToDailyState(
                 preferences,
             )
@@ -40,7 +39,6 @@ class StepDataStore(
             today()
 
         dataStore.edit { preferences ->
-
             resetIfDifferentDay(
                 preferences = preferences,
                 today = today,
@@ -86,12 +84,31 @@ class StepDataStore(
         }
     }
 
-    /**
-     * Called by STEP_COUNTER.
-     *
-     * Raw sensor deltas never update the visible/reward
-     * counter directly anymore.
-     */
+    suspend fun setValidationMode(
+        mode: StepValidationMode,
+    ) {
+
+        dataStore.edit { preferences ->
+
+            preferences[KEY_VALIDATION_MODE] =
+                mode.name
+        }
+    }
+
+    suspend fun getValidationMode():
+            StepValidationMode {
+
+        val preferences =
+            dataStore.data.first()
+
+        return StepValidationMode
+            .fromStoredValue(
+                preferences[
+                    KEY_VALIDATION_MODE
+                ],
+            )
+    }
+
     suspend fun processRawStepDelta(
         rawDelta: Int,
     ): StepProcessResult {
@@ -132,6 +149,51 @@ class StepDataStore(
                 now = now,
             )
 
+            val validationMode =
+                StepValidationMode.fromStoredValue(
+                    preferences[
+                        KEY_VALIDATION_MODE
+                    ],
+                )
+
+            if (
+                validationMode ==
+                StepValidationMode.STEP_COUNTER_FALLBACK
+            ) {
+
+                clearPending(
+                    preferences,
+                )
+
+                val currentSteps =
+                    preferences[
+                        KEY_STEPS
+                    ] ?: 0
+
+                val updatedSteps =
+                    currentSteps + rawDelta
+
+                preferences[
+                    KEY_STEPS
+                ] =
+                    updatedSteps
+
+                preferences[
+                    KEY_LAST_UPDATED_AT
+                ] =
+                    now
+
+                result =
+                    StepProcessResult(
+                        steps = updatedSteps,
+                        acceptedDelta = rawDelta,
+                        pendingSteps = 0,
+                        status = "Step tracking active",
+                    )
+
+                return@edit
+            }
+
             val activity =
                 ActivityMotionState.fromStoredValue(
                     preferences[
@@ -159,12 +221,15 @@ class StepDataStore(
                                 ] ?: 0
                                 ) + accepted
 
-                    preferences[KEY_STEPS] =
+                    preferences[
+                        KEY_STEPS
+                    ] =
                         newSteps
 
                     preferences[
                         KEY_LAST_UPDATED_AT
-                    ] = now
+                    ] =
+                        now
 
                     result =
                         StepProcessResult(
@@ -173,7 +238,7 @@ class StepDataStore(
                             pendingSteps = 0,
                             status =
                                 if (recovered > 0) {
-                                    "Walking confirmed • $recovered steps recovered"
+                                    "Walking confirmed"
                                 } else {
                                     "Walking detected"
                                 },
@@ -213,8 +278,7 @@ class StepDataStore(
                         addPendingWithCap(
                             preferences = preferences,
                             delta = rawDelta,
-                            maxPending =
-                                MAX_STILL_PENDING,
+                            maxPending = MAX_STILL_PENDING,
                             now = now,
                         )
 
@@ -237,21 +301,11 @@ class StepDataStore(
 
                 else -> {
 
-                    /*
-                     * UNKNOWN is deliberately not accepted
-                     * immediately.
-                     *
-                     * This protects startup/transition gaps
-                     * from simple shake abuse while still
-                     * allowing a later WALKING transition
-                     * to recover a small number of steps.
-                     */
                     val pending =
                         addPendingWithCap(
                             preferences = preferences,
                             delta = rawDelta,
-                            maxPending =
-                                MAX_UNKNOWN_PENDING,
+                            maxPending = MAX_UNKNOWN_PENDING,
                             now = now,
                         )
 
@@ -263,8 +317,7 @@ class StepDataStore(
                                 ] ?: 0,
                             acceptedDelta = 0,
                             pendingSteps = pending,
-                            status =
-                                "Verifying movement…",
+                            status = "Verifying movement…",
                         )
                 }
             }
@@ -273,9 +326,6 @@ class StepDataStore(
         return result
     }
 
-    /**
-     * Called by ActivityTransitionReceiver.
-     */
     suspend fun updateActivityState(
         newState: ActivityMotionState,
     ) {
@@ -300,21 +350,18 @@ class StepDataStore(
 
             preferences[
                 KEY_ACTIVITY_STATE
-            ] = newState.name
+            ] =
+                newState.name
 
             preferences[
                 KEY_ACTIVITY_UPDATED_AT
-            ] = now
+            ] =
+                now
 
             when {
 
                 newState.isConfirmedOnFoot -> {
 
-                    /*
-                     * Flush only a small, recent pending
-                     * buffer accumulated before walking
-                     * recognition caught up.
-                     */
                     val pending =
                         consumeFreshPending(
                             preferences = preferences,
@@ -331,12 +378,12 @@ class StepDataStore(
                         preferences[
                             KEY_STEPS
                         ] =
-                            currentSteps +
-                                    pending
+                            currentSteps + pending
 
                         preferences[
                             KEY_LAST_UPDATED_AT
-                        ] = now
+                        ] =
+                            now
                     }
                 }
 
@@ -346,14 +393,6 @@ class StepDataStore(
                         preferences,
                     )
                 }
-
-                /*
-                 * STILL does not immediately destroy the
-                 * pending buffer.
-                 *
-                 * It expires automatically after the
-                 * short grace window.
-                 */
             }
         }
     }
@@ -433,6 +472,7 @@ class StepDataStore(
             base == 0 &&
             updated > 0
         ) {
+
             preferences[
                 KEY_PENDING_STARTED_AT
             ] =
@@ -492,6 +532,7 @@ class StepDataStore(
             now - startedAt >
             PENDING_GRACE_MS
         ) {
+
             clearPending(
                 preferences,
             )
@@ -504,11 +545,13 @@ class StepDataStore(
 
         preferences[
             KEY_PENDING_STEPS
-        ] = 0
+        ] =
+            0
 
         preferences[
             KEY_PENDING_STARTED_AT
-        ] = 0L
+        ] =
+            0L
     }
 
     private fun mapToDailyState(
@@ -560,12 +603,23 @@ class StepDataStore(
             return
         }
 
+        val validationMode =
+            preferences[
+                KEY_VALIDATION_MODE
+            ] ?: StepValidationMode
+                .ACTIVITY_TRANSITION
+                .name
+
         preferences.clear()
 
-        preferences[KEY_DATE] =
+        preferences[
+            KEY_DATE
+        ] =
             today
 
-        preferences[KEY_STEPS] =
+        preferences[
+            KEY_STEPS
+        ] =
             0
 
         preferences[
@@ -574,6 +628,11 @@ class StepDataStore(
             ActivityMotionState
                 .UNKNOWN
                 .name
+
+        preferences[
+            KEY_VALIDATION_MODE
+        ] =
+            validationMode
 
         preferences[
             KEY_LAST_UPDATED_AT
@@ -627,19 +686,14 @@ class StepDataStore(
                 "pending_started_at",
             )
 
-        /*
-         * Short grace period for Activity Recognition
-         * latency.
-         */
+        private val KEY_VALIDATION_MODE =
+            stringPreferencesKey(
+                "validation_mode",
+            )
+
         private const val PENDING_GRACE_MS =
             25_000L
 
-        /*
-         * Your shake test produced ~35 fake steps in 15 sec.
-         *
-         * Never allow all of those to sit in the recovery
-         * buffer.
-         */
         private const val MAX_STILL_PENDING =
             12
 

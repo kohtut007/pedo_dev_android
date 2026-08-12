@@ -74,6 +74,13 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.7")
 
 
+    implementation("androidx.datastore:datastore-preferences:1.1.7")
+    implementation("com.google.android.gms:play-services-location:21.3.0")
+
+    // workmanager
+    implementation("androidx.work:work-runtime-ktx:2.10.2")
+
+
 
 
 }
