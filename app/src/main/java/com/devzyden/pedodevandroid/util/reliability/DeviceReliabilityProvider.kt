@@ -68,18 +68,27 @@ object DeviceReliabilityProvider {
         return when (deviceFamily()) {
 
             DeviceFamily.XIAOMI -> {
+
                 ReliabilityConfig(
-                    family = DeviceFamily.XIAOMI,
-                    title = "Improve background tracking",
+                    family =
+                        DeviceFamily.XIAOMI,
+
+                    title =
+                        "Xiaomi background tracking setup",
+
                     description =
-                        "Xiaomi, Redmi and POCO devices may restrict apps to save battery.",
-                    checklist = listOf(
-                        "Allow step tracking notifications",
-                        "Enable Background autostart",
-                        "Set battery usage to No restrictions",
-                        "Keep the app locked in Recents if available",
-                    ),
-                    shouldRecommendSetup = true,
+                        "Xiaomi, Redmi and POCO devices may stop step tracking after the app is removed from Recents. Complete these settings for reliable background tracking.",
+
+                    checklist =
+                        listOf(
+                            "Enable Background autostart",
+                            "Set battery usage to No restrictions",
+                            "Allow step tracking notifications",
+                            "Lock the app in Recents/background if available",
+                        ),
+
+                    shouldRecommendSetup =
+                        true,
                 )
             }
 

@@ -9,38 +9,56 @@ import androidx.core.content.ContextCompat
 import com.devzyden.pedodevandroid.data.preference.TrackingPreference
 
 class ReliabilityStatusProvider(
-    private val context: Context,
+    context: Context,
 ) {
 
+    private val appContext =
+        context.applicationContext
+
     fun getStatus(): ReliabilityStatus {
+
         return ReliabilityStatus(
-            notificationsEnabled = hasNotificationPermission(),
+            notificationsEnabled =
+                hasNotificationPermission(),
+
             androidBatteryOptimizationIgnored =
                 isIgnoringAndroidBatteryOptimizations(),
+
             manufacturerSetupReviewed =
-                TrackingPreference(context).reliabilitySetupShown,
+                TrackingPreference(
+                    appContext,
+                ).manufacturerSetupReviewed,
         )
     }
 
     private fun hasNotificationPermission(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+
+        if (
+            Build.VERSION.SDK_INT <
+            Build.VERSION_CODES.TIRAMISU
+        ) {
             return true
         }
 
-        return ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.POST_NOTIFICATIONS,
-        ) == PackageManager.PERMISSION_GRANTED
+        return ContextCompat
+            .checkSelfPermission(
+                appContext,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) ==
+                PackageManager.PERMISSION_GRANTED
     }
 
-    private fun isIgnoringAndroidBatteryOptimizations(): Boolean {
+    private fun isIgnoringAndroidBatteryOptimizations():
+            Boolean {
+
         val powerManager =
-            context.getSystemService(
+            appContext.getSystemService(
                 Context.POWER_SERVICE,
             ) as PowerManager
 
-        return powerManager.isIgnoringBatteryOptimizations(
-            context.packageName,
-        )
+        return powerManager
+            .isIgnoringBatteryOptimizations(
+                appContext.packageName,
+            )
     }
 }

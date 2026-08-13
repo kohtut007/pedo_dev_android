@@ -28,29 +28,36 @@ class TrackingPreference(
                 .apply()
         }
 
-    var reliabilitySetupShown: Boolean
+    /*
+     * We cannot reliably read Xiaomi Autostart / Recents Lock
+     * from standard Android APIs.
+     *
+     * This is therefore USER-CONFIRMED state.
+     */
+    var manufacturerSetupReviewed: Boolean
         get() =
             prefs.getBoolean(
-                KEY_RELIABILITY_SETUP_SHOWN,
+                KEY_MANUFACTURER_SETUP_REVIEWED,
                 false,
             )
         set(value) {
             prefs.edit()
                 .putBoolean(
-                    KEY_RELIABILITY_SETUP_SHOWN,
+                    KEY_MANUFACTURER_SETUP_REVIEWED,
                     value,
                 )
                 .apply()
         }
 
     companion object {
+
         private const val PREF_NAME =
             "tracking_preferences"
 
         private const val KEY_TRACKING_ENABLED =
             "tracking_enabled"
 
-        private const val KEY_RELIABILITY_SETUP_SHOWN =
-            "reliability_setup_shown"
+        private const val KEY_MANUFACTURER_SETUP_REVIEWED =
+            "manufacturer_setup_reviewed"
     }
 }

@@ -19,9 +19,11 @@ import com.devzyden.pedodevandroid.data.preference.TrackingPreference
 import com.devzyden.pedodevandroid.data.service.StepTrackingForegroundService
 import com.devzyden.pedodevandroid.databinding.ActivityMainBinding
 import com.devzyden.pedodevandroid.util.debug.SensorDiagnostics
+import com.devzyden.pedodevandroid.util.reliability.DeviceFamily
 import com.devzyden.pedodevandroid.util.reliability.DeviceReliabilityProvider
 import com.devzyden.pedodevandroid.util.reliability.ReliabilitySettingsNavigator
 import com.devzyden.pedodevandroid.util.reliability.ReliabilityStatusProvider
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.launch
 import java.text.NumberFormat
 
@@ -103,14 +105,71 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
 
-        if (trackingPreference.trackingEnabled) {
-            updateReliabilityCard()
-        }
+        updateReliabilityCard()
+
+        /*        if (trackingPreference.trackingEnabled) {
+                    updateReliabilityCard()
+                }*/
     }
 
     override fun onStop() {
         viewModel.stopVisibleRefresh()
         super.onStop()
+    }
+
+    private fun showManufacturerSetupDialog() {
+
+        val config =
+            DeviceReliabilityProvider.config()
+
+        if (
+            config.family !=
+            DeviceFamily.XIAOMI
+        ) {
+
+            ReliabilitySettingsNavigator
+                .openAppSettings(
+                    this,
+                )
+
+            return
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle(
+                "Keep step tracking active",
+            )
+            .setMessage(
+                """
+            On Xiaomi, Redmi and POCO devices:
+
+            1. Settings > Apps > Permissions > Background autostart
+               → Enable PedoDev
+
+            2. PedoDev battery usage
+               → No restrictions
+
+            3. Keep notifications enabled
+
+            4. Lock PedoDev in Recents/background if available
+
+            These settings help step tracking continue after the app is removed from Recents.
+            """.trimIndent(),
+            )
+            .setPositiveButton(
+                "Open Settings",
+            ) { _, _ ->
+
+                ReliabilitySettingsNavigator
+                    .openDeviceSettings(
+                        this,
+                    )
+            }
+            .setNegativeButton(
+                "Later",
+                null,
+            )
+            .show()
     }
 
     private fun setupListeners() {
@@ -123,36 +182,34 @@ class MainActivity : AppCompatActivity() {
             viewModel.refreshSteps()
         }
 
-        binding.btnReviewBackgroundSettings.setOnClickListener {
-            trackingPreference.reliabilitySetupShown = true
+        binding.btnReviewBackgroundSettings
+            .setOnClickListener {
 
-            ReliabilitySettingsNavigator.openAppSettings(
-                this,
-            )
+                showManufacturerSetupDialog()
+            }
 
-            Toast.makeText(
-                this,
-                "Review notifications, background activity, autostart, and battery usage if available.",
-                Toast.LENGTH_LONG,
-            ).show()
-        }
+        binding.btnBatterySettings
+            .setOnClickListener {
 
-        binding.btnBatterySettings.setOnClickListener {
-            ReliabilitySettingsNavigator.openBatterySettings(
-                this,
-            )
-        }
+                ReliabilitySettingsNavigator
+                    .openAppSettings(
+                        this,
+                    )
+            }
 
-        binding.btnDismissReliability.setOnClickListener {
-            trackingPreference.reliabilitySetupShown = true
+        binding.btnDismissReliability
+            .setOnClickListener {
 
-            binding.cardBackgroundReliability.visibility =
-                View.GONE
-        }
+                trackingPreference
+                    .manufacturerSetupReviewed =
+                    true
+
+                updateReliabilityCard()
+            }
 
         binding.btnConfirmManufacturerSetup.setOnClickListener {
 
-            trackingPreference.reliabilitySetupShown = true
+            trackingPreference.manufacturerSetupReviewed = true
 
             updateReliabilityCard()
         }
@@ -238,6 +295,30 @@ class MainActivity : AppCompatActivity() {
         )
 
         updateReliabilityCard()
+
+        maybeShowManufacturerSetup()
+    }
+
+    private fun maybeShowManufacturerSetup() {
+
+        val config =
+            DeviceReliabilityProvider.config()
+
+        if (
+            config.family !=
+            DeviceFamily.XIAOMI
+        ) {
+            return
+        }
+
+        if (
+            trackingPreference
+                .manufacturerSetupReviewed
+        ) {
+            return
+        }
+
+        showManufacturerSetupDialog()
     }
 
     private fun startForegroundServiceSafely() {
@@ -287,21 +368,21 @@ class MainActivity : AppCompatActivity() {
             DeviceReliabilityProvider.config()
 
         val status =
-            ReliabilityStatusProvider(this)
-                .getStatus()
+            ReliabilityStatusProvider(
+                this,
+            ).getStatus()
+
+        binding.tvReliabilityTitle.text =
+            config.title
+
+        binding.tvReliabilityMessage.text =
+            config.description
 
         binding.tvNotificationStatus.text =
             if (status.notificationsEnabled) {
                 "✓ Notifications enabled"
             } else {
-                "○ Notifications not enabled"
-            }
-
-        binding.tvBatteryStatus.text =
-            if (status.androidBatteryOptimizationIgnored) {
-                "✓ Android battery optimization adjusted"
-            } else {
-                "○ Android battery optimization managed by system"
+                "○ Notifications required"
             }
 
         binding.tvManufacturerChecklist.text =
@@ -311,12 +392,74 @@ class MainActivity : AppCompatActivity() {
                 "• $item"
             }
 
-        binding.btnConfirmManufacturerSetup.text =
-            if (status.manufacturerSetupReviewed) {
-                "✓ Xiaomi background setup reviewed"
-            } else {
-                "I've completed these settings"
+        when (config.family) {
+
+            DeviceFamily.XIAOMI -> {
+
+                /*
+                 * Important:
+                 *
+                 * Do NOT claim we automatically detected
+                 * Xiaomi Autostart or No restrictions.
+                 */
+                binding.tvBatteryStatus.text =
+                    if (
+                        status.manufacturerSetupReviewed
+                    ) {
+                        "✓ Xiaomi background setup reviewed"
+                    } else {
+                        "○ Xiaomi background setup requires review"
+                    }
+
+                binding.btnReviewBackgroundSettings.text =
+                    "Review Xiaomi settings"
+
+                binding.btnBatterySettings.text =
+                    "Open app settings"
+
+                binding.btnDismissReliability.text =
+                    if (
+                        status.manufacturerSetupReviewed
+                    ) {
+                        "Setup reviewed"
+                    } else {
+                        "I've completed setup"
+                    }
+
+                binding.cardBackgroundReliability.visibility =
+                    android.view.View.VISIBLE
             }
+
+            else -> {
+
+                binding.tvBatteryStatus.text =
+                    if (
+                        status.androidBatteryOptimizationIgnored
+                    ) {
+                        "✓ Android battery optimization adjusted"
+                    } else {
+                        "○ Battery optimization managed by system"
+                    }
+
+                binding.btnReviewBackgroundSettings.text =
+                    "Review device settings"
+
+                binding.btnBatterySettings.text =
+                    "Battery settings"
+
+                binding.btnDismissReliability.text =
+                    if (
+                        status.manufacturerSetupReviewed
+                    ) {
+                        "Setup reviewed"
+                    } else {
+                        "Done"
+                    }
+
+                binding.cardBackgroundReliability.visibility =
+                    android.view.View.VISIBLE
+            }
+        }
     }
     private fun render(
         state: HomeUiState,

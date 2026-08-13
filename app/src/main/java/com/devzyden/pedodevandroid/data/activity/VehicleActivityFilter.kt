@@ -25,26 +25,28 @@ class VehicleActivityFilter(
         context.applicationContext
 
     @Volatile
-    var isVehicleMovement: Boolean =
-        false
+    var isVehicleMovement: Boolean = false
+        private set
+
+    @Volatile
+    var lastVehicleConfidence: Int = 0
+        private set
+
+    @Volatile
+    var lastOnFootConfidence: Int = 0
         private set
 
     private var receiver:
-            BroadcastReceiver? =
-        null
+            BroadcastReceiver? = null
 
     private var pendingIntent:
-            PendingIntent? =
-        null
+            PendingIntent? = null
 
-    private var started =
-        false
+    private var started = false
 
-    private var pendingVehicleState =
-        false
+    private var consecutiveVehicleSamples = 0
 
-    private var pendingStateSince =
-        0L
+    private var lastVehicleSampleAt = 0L
 
     fun start() {
 
@@ -53,20 +55,19 @@ class VehicleActivityFilter(
         }
 
         /*
-         * Important:
+         * Vehicle filtering is optional.
          *
-         * Google Play Services is OPTIONAL.
-         * China ROM must still be allowed to count steps.
+         * If Google Play Services isn't available,
+         * NEVER block normal step counting.
          */
         if (!hasGooglePlayServices()) {
 
             Log.d(
                 TAG,
-                "Google Play Services unavailable. Vehicle filter disabled.",
+                "Google Play Services unavailable; vehicle filter disabled.",
             )
 
-            isVehicleMovement =
-                false
+            resetVehicleState()
 
             return
         }
@@ -75,75 +76,62 @@ class VehicleActivityFilter(
 
             Log.d(
                 TAG,
-                "Activity permission unavailable. Vehicle filter disabled.",
+                "Activity Recognition permission missing; vehicle filter disabled.",
             )
 
-            isVehicleMovement =
-                false
+            resetVehicleState()
 
             return
         }
 
-        registerActivityReceiver()
+        registerReceiver()
 
         requestActivityUpdates()
 
-        started =
-            true
+        started = true
     }
 
     fun stop() {
 
-        pendingIntent?.let { pi ->
+        pendingIntent?.let { callback ->
 
             runCatching {
 
                 ActivityRecognition
                     .getClient(appContext)
                     .removeActivityUpdates(
-                        pi,
+                        callback,
                     )
             }
 
-            pi.cancel()
+            callback.cancel()
         }
 
-        pendingIntent =
-            null
+        pendingIntent = null
 
-        receiver?.let { registeredReceiver ->
+        receiver?.let { activityReceiver ->
 
             runCatching {
 
                 appContext.unregisterReceiver(
-                    registeredReceiver,
+                    activityReceiver,
                 )
             }
         }
 
-        receiver =
-            null
+        receiver = null
+        started = false
 
-        started =
-            false
-
-        isVehicleMovement =
-            false
-
-        pendingVehicleState =
-            false
-
-        pendingStateSince =
-            0L
+        resetVehicleState()
     }
 
-    private fun registerActivityReceiver() {
+    private fun registerReceiver() {
 
         if (receiver != null) {
             return
         }
 
-        val newReceiver =
+        val activityReceiver =
             object : BroadcastReceiver() {
 
                 override fun onReceive(
@@ -163,8 +151,8 @@ class VehicleActivityFilter(
                             .extractResult(intent)
                             ?: return
 
-                    handleActivity(
-                        result.mostProbableActivity,
+                    processActivities(
+                        result.probableActivities,
                     )
                 }
             }
@@ -180,7 +168,7 @@ class VehicleActivityFilter(
         ) {
 
             appContext.registerReceiver(
-                newReceiver,
+                activityReceiver,
                 filter,
                 Context.RECEIVER_NOT_EXPORTED,
             )
@@ -189,13 +177,12 @@ class VehicleActivityFilter(
 
             @Suppress("DEPRECATION")
             appContext.registerReceiver(
-                newReceiver,
+                activityReceiver,
                 filter,
             )
         }
 
-        receiver =
-            newReceiver
+        receiver = activityReceiver
     }
 
     @SuppressLint("MissingPermission")
@@ -211,7 +198,7 @@ class VehicleActivityFilter(
                 )
             }
 
-        val pendingIntentFlags =
+        val flags =
             PendingIntent.FLAG_UPDATE_CURRENT or
                     if (
                         Build.VERSION.SDK_INT >=
@@ -227,105 +214,212 @@ class VehicleActivityFilter(
                 appContext,
                 REQUEST_CODE,
                 intent,
-                pendingIntentFlags,
+                flags,
             )
 
-        pendingIntent =
-            callback
+        pendingIntent = callback
 
         ActivityRecognition
             .getClient(appContext)
             .requestActivityUpdates(
-                ACTIVITY_UPDATE_INTERVAL_MS,
+                UPDATE_INTERVAL_MS,
                 callback,
             )
             .addOnSuccessListener {
 
                 Log.d(
                     TAG,
-                    "Vehicle filter active",
+                    "Vehicle activity filter active.",
                 )
             }
             .addOnFailureListener { error ->
 
                 /*
                  * Critical:
-                 * Activity Recognition failure must NEVER
-                 * stop normal step counting.
+                 * Failure here must NEVER stop
+                 * normal step counting.
                  */
-                isVehicleMovement =
-                    false
+                resetVehicleState()
 
                 Log.w(
                     TAG,
-                    "Vehicle filter unavailable: ${error.message}",
+                    "Vehicle filtering unavailable.",
+                    error,
                 )
             }
     }
 
-    private fun handleActivity(
-        activity: DetectedActivity,
+    private fun processActivities(
+        activities: List<DetectedActivity>,
     ) {
 
+        val vehicleConfidence =
+            activities
+                .filter {
+                    it.type ==
+                            DetectedActivity.IN_VEHICLE ||
+                            it.type ==
+                            DetectedActivity.ON_BICYCLE
+                }
+                .maxOfOrNull {
+                    it.confidence
+                }
+                ?: 0
+
+        val onFootConfidence =
+            activities
+                .filter {
+                    it.type ==
+                            DetectedActivity.ON_FOOT ||
+                            it.type ==
+                            DetectedActivity.WALKING ||
+                            it.type ==
+                            DetectedActivity.RUNNING
+                }
+                .maxOfOrNull {
+                    it.confidence
+                }
+                ?: 0
+
+        lastVehicleConfidence =
+            vehicleConfidence
+
+        lastOnFootConfidence =
+            onFootConfidence
+
+        Log.d(
+            TAG,
+            "vehicle=$vehicleConfidence onFoot=$onFootConfidence blocked=$isVehicleMovement",
+        )
+
+        /*
+         * Vehicle wins when both activities have
+         * high confidence.
+         *
+         * This is intentional because Google notes
+         * classifications can overlap.
+         */
         if (
-            activity.confidence <
-            MIN_CONFIDENCE
+            vehicleConfidence >=
+            VERY_HIGH_VEHICLE_CONFIDENCE
         ) {
+
+            setVehicleBlocked()
+
             return
         }
 
-        val newVehicleState =
-            when (activity.type) {
+        if (
+            vehicleConfidence >=
+            VEHICLE_CONFIDENCE
+        ) {
 
-                DetectedActivity.IN_VEHICLE,
-                DetectedActivity.ON_BICYCLE -> {
-                    true
-                }
+            processVehicleCandidate()
 
-                DetectedActivity.WALKING,
-                DetectedActivity.RUNNING,
-                DetectedActivity.ON_FOOT,
-                DetectedActivity.STILL -> {
-                    false
-                }
+            return
+        }
 
-                else -> {
-                    return
-                }
-            }
+        /*
+         * Fast exit:
+         *
+         * Once real walking/on-foot is confidently
+         * detected, remove vehicle block immediately.
+         *
+         * This prevents losing the first walking
+         * steps after leaving a bus/ferry.
+         */
+        if (
+            onFootConfidence >=
+            ON_FOOT_CONFIDENCE
+        ) {
+
+            clearVehicleBlocked()
+
+            return
+        }
+
+        /*
+         * IMPORTANT:
+         *
+         * STILL / UNKNOWN / TILTING do NOTHING.
+         *
+         * Example:
+         * Bus stops at traffic light -> STILL.
+         * We must not incorrectly decide the user
+         * left the vehicle.
+         */
+    }
+
+    private fun processVehicleCandidate() {
 
         val now =
             System.currentTimeMillis()
 
         if (
-            newVehicleState !=
-            pendingVehicleState
+            lastVehicleSampleAt == 0L ||
+            now - lastVehicleSampleAt >
+            VEHICLE_SAMPLE_RESET_MS
         ) {
 
-            pendingVehicleState =
-                newVehicleState
+            consecutiveVehicleSamples = 1
 
-            pendingStateSince =
-                now
+        } else {
 
-            return
+            consecutiveVehicleSamples += 1
         }
 
+        lastVehicleSampleAt = now
+
         if (
-            newVehicleState !=
-            isVehicleMovement &&
-            now - pendingStateSince >=
-            STABILITY_WINDOW_MS
+            consecutiveVehicleSamples >=
+            REQUIRED_VEHICLE_SAMPLES
         ) {
 
-            isVehicleMovement =
-                newVehicleState
+            setVehicleBlocked()
+        }
+    }
+
+    private fun setVehicleBlocked() {
+
+        if (!isVehicleMovement) {
 
             Log.d(
                 TAG,
-                "Vehicle state = $isVehicleMovement",
+                "Vehicle movement BLOCKED.",
             )
         }
+
+        isVehicleMovement = true
+
+        consecutiveVehicleSamples =
+            REQUIRED_VEHICLE_SAMPLES
+    }
+
+    private fun clearVehicleBlocked() {
+
+        if (isVehicleMovement) {
+
+            Log.d(
+                TAG,
+                "Vehicle movement CLEARED by on-foot activity.",
+            )
+        }
+
+        isVehicleMovement = false
+
+        consecutiveVehicleSamples = 0
+        lastVehicleSampleAt = 0L
+    }
+
+    private fun resetVehicleState() {
+
+        isVehicleMovement = false
+
+        lastVehicleConfidence = 0
+        lastOnFootConfidence = 0
+
+        consecutiveVehicleSamples = 0
+        lastVehicleSampleAt = 0L
     }
 
     private fun hasActivityPermission():
@@ -341,8 +435,7 @@ class VehicleActivityFilter(
         return ContextCompat
             .checkSelfPermission(
                 appContext,
-                Manifest.permission
-                    .ACTIVITY_RECOGNITION,
+                Manifest.permission.ACTIVITY_RECOGNITION,
             ) ==
                 PackageManager.PERMISSION_GRANTED
     }
@@ -369,16 +462,29 @@ class VehicleActivityFilter(
         private const val REQUEST_CODE =
             4401
 
-        /*
-         * Same broad strategy as Stepsy.
-         */
-        private const val ACTIVITY_UPDATE_INTERVAL_MS =
+        private const val UPDATE_INTERVAL_MS =
             15_000L
 
-        private const val STABILITY_WINDOW_MS =
-            12_000L
+        /*
+         * One extremely confident vehicle result
+         * is enough to block.
+         */
+        private const val VERY_HIGH_VEHICLE_CONFIDENCE =
+            85
 
-        private const val MIN_CONFIDENCE =
-            60
+        /*
+         * Otherwise require consecutive samples.
+         */
+        private const val VEHICLE_CONFIDENCE =
+            70
+
+        private const val ON_FOOT_CONFIDENCE =
+            65
+
+        private const val REQUIRED_VEHICLE_SAMPLES =
+            2
+
+        private const val VEHICLE_SAMPLE_RESET_MS =
+            45_000L
     }
 }
