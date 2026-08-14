@@ -13,7 +13,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.devzyden.pedodevandroid.R
 import com.devzyden.pedodevandroid.data.activity.VehicleActivityFilter
-import com.devzyden.pedodevandroid.data.activity.VehicleActivityMonitor
+import com.devzyden.pedodevandroid.data.preference.TrackingPreference
 import com.devzyden.pedodevandroid.data.repository.StepRepository
 import com.devzyden.pedodevandroid.data.step.StepCounterStateStore
 import com.devzyden.pedodevandroid.data.step.StepSensorTracker
@@ -36,8 +36,6 @@ class StepTrackingForegroundService :
                     Dispatchers.Default,
         )
 
-    private lateinit var vehicleActivityMonitor: VehicleActivityMonitor
-
     private lateinit var stepRepository:
             StepRepository
 
@@ -50,6 +48,9 @@ class StepTrackingForegroundService :
     private lateinit var stepSensorTracker:
             StepSensorTracker
 
+    private lateinit var trackingPreference:
+            TrackingPreference
+
     private var currentSteps =
         0
 
@@ -60,11 +61,12 @@ class StepTrackingForegroundService :
         ""
 
     override fun onCreate() {
+
         super.onCreate()
 
-        vehicleActivityMonitor =
-            VehicleActivityMonitor(
-                applicationContext
+        trackingPreference =
+            TrackingPreference(
+                applicationContext,
             )
 
         stepRepository =
@@ -77,6 +79,12 @@ class StepTrackingForegroundService :
                 applicationContext,
             )
 
+        /*
+         * ONE activity recognition owner only.
+         *
+         * No VehicleActivityMonitor.
+         * No second ActivityRecognitionGate.
+         */
         vehicleActivityFilter =
             VehicleActivityFilter(
                 applicationContext,
@@ -93,9 +101,9 @@ class StepTrackingForegroundService :
                 counterStateStore =
                     counterStateStore,
 
-                shouldRejectMovement = {
+                movementContext = {
                     vehicleActivityFilter
-                        .isVehicleMovement
+                        .snapshot()
                 },
 
                 listener =
@@ -118,13 +126,49 @@ class StepTrackingForegroundService :
             ACTION_STOP
         ) {
 
-            stopTrackingService()
+            stopTrackingService(
+                userInitiated =
+                    true,
+            )
 
             return START_NOT_STICKY
         }
 
+        /*
+         * Foreground promotion must happen immediately.
+         */
         startAsForeground()
 
+        /*
+         * Do not resurrect tracking if the user explicitly
+         * disabled it.
+         */
+        if (
+            !trackingPreference
+                .trackingEnabled
+        ) {
+
+            currentStatus =
+                "Step tracking disabled"
+
+            updateNotification()
+
+            stopForeground(
+                STOP_FOREGROUND_REMOVE,
+            )
+
+            stopSelf()
+
+            return START_NOT_STICKY
+        }
+
+        /*
+         * Start activity classification BEFORE the sensor.
+         *
+         * The filter begins in a short HOLD/warm-up state,
+         * preventing immediate unclassified deltas from being
+         * credited.
+         */
         vehicleActivityFilter.start()
 
         val started =
@@ -144,6 +188,12 @@ class StepTrackingForegroundService :
 
     override fun onDestroy() {
 
+        /*
+         * System/service destruction must NOT change
+         * trackingPreference.trackingEnabled.
+         *
+         * That preference represents user intent.
+         */
         stepSensorTracker.release()
 
         vehicleActivityFilter.stop()
@@ -167,7 +217,8 @@ class StepTrackingForegroundService :
 
         currentStatus =
             if (
-                currentSteps >= DAILY_GOAL
+                currentSteps >=
+                DAILY_GOAL
             ) {
                 "Daily step goal reached"
             } else {
@@ -214,7 +265,7 @@ class StepTrackingForegroundService :
                 .collectLatest { steps ->
 
                     currentSteps =
-                        steps
+                        steps.coerceAtLeast(0)
 
                     updateNotification()
                 }
@@ -264,7 +315,8 @@ class StepTrackingForegroundService :
             Notification {
 
         val safeSteps =
-            currentSteps.coerceAtLeast(0)
+            currentSteps
+                .coerceAtLeast(0)
 
         val formattedSteps =
             NumberFormat
@@ -294,6 +346,7 @@ class StepTrackingForegroundService :
 
                     appendLine()
                     appendLine()
+
                     append(
                         currentDebugText,
                     )
@@ -348,7 +401,22 @@ class StepTrackingForegroundService :
             .build()
     }
 
-    private fun stopTrackingService() {
+    private fun stopTrackingService(
+        userInitiated: Boolean,
+    ) {
+
+        if (userInitiated) {
+
+            /*
+             * Important for notification Stop.
+             *
+             * Prevent WorkManager from bringing tracking back
+             * after the user intentionally stopped it.
+             */
+            trackingPreference
+                .trackingEnabled =
+                false
+        }
 
         stepSensorTracker.stop()
 

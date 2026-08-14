@@ -5,6 +5,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.SystemClock
 import com.devzyden.pedodevandroid.data.repository.StepRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -14,12 +15,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 
 class StepSensorTracker(
     context: Context,
     private val repository: StepRepository,
     private val counterStateStore: StepCounterStateStore,
-    private val shouldRejectMovement: () -> Boolean,
+    private val movementContext: () -> StepMovementContext,
     private val listener: Listener,
 ) : SensorEventListener {
 
@@ -39,6 +42,9 @@ class StepSensorTracker(
             debugText: String,
         )
     }
+
+    private var pendingResolutionJob: Job? =
+        null
 
     private val appContext =
         context.applicationContext
@@ -86,6 +92,21 @@ class StepSensorTracker(
     private var lastStatus =
         "Step tracking not started"
 
+    /*
+     * Small temporary quarantine.
+     *
+     * We do NOT write these steps to Room until movement
+     * classification is sufficiently safe.
+     */
+    private var pendingSteps =
+        0
+
+    private var pendingSinceElapsedMs =
+        0L
+
+    private var pendingContainsVehicleRisk =
+        false
+
     fun start(): Boolean {
 
         if (started) {
@@ -94,8 +115,11 @@ class StepSensorTracker(
 
         if (stepCounterSensor == null) {
 
-            started = false
-            registered = false
+            started =
+                false
+
+            registered =
+                false
 
             lastStatus =
                 "Step counter sensor unavailable"
@@ -107,12 +131,16 @@ class StepSensorTracker(
                 previousCounter = null,
                 delta = 0,
                 reason = "SENSOR_UNAVAILABLE",
+                movement = null,
             )
 
             return false
         }
 
-        started = true
+        clearPending()
+
+        started =
+            true
 
         registered =
             sensorManager.registerListener(
@@ -124,7 +152,8 @@ class StepSensorTracker(
 
         if (!registered) {
 
-            started = false
+            started =
+                false
 
             lastStatus =
                 "Step counter registration failed"
@@ -136,6 +165,7 @@ class StepSensorTracker(
                 previousCounter = null,
                 delta = 0,
                 reason = "REGISTER_FAILED",
+                movement = null,
             )
 
             return false
@@ -162,6 +192,7 @@ class StepSensorTracker(
                 previousCounter = null,
                 delta = 0,
                 reason = "REGISTERED",
+                movement = movementContext(),
             )
         }
 
@@ -174,12 +205,21 @@ class StepSensorTracker(
             return
         }
 
+        /*
+         * Set false before unregistering so already queued
+         * SensorEvent coroutines cannot continue processing.
+         */
+        started =
+            false
+
         sensorManager.unregisterListener(
             this,
         )
 
-        started = false
-        registered = false
+        registered =
+            false
+
+        clearPending()
 
         lastStatus =
             "Step tracking stopped"
@@ -200,6 +240,9 @@ class StepSensorTracker(
 
             reason =
                 "STOPPED",
+
+            movement =
+                null,
         )
     }
 
@@ -216,6 +259,10 @@ class StepSensorTracker(
     override fun onSensorChanged(
         event: SensorEvent,
     ) {
+
+        if (!started) {
+            return
+        }
 
         if (
             event.sensor.type !=
@@ -236,6 +283,10 @@ class StepSensorTracker(
         trackerScope.launch {
 
             eventMutex.withLock {
+
+                if (!started) {
+                    return@withLock
+                }
 
                 processStepCounterReading(
                     currentCounter,
@@ -262,6 +313,8 @@ class StepSensorTracker(
                     currentCounter,
                 )
 
+            clearPending()
+
             lastStatus =
                 "Waiting for movement"
 
@@ -281,6 +334,9 @@ class StepSensorTracker(
 
                 reason =
                     "BASELINE_CREATED",
+
+                movement =
+                    movementContext(),
             )
 
             return
@@ -292,18 +348,20 @@ class StepSensorTracker(
         ) {
 
             /*
-             * Device reboot or sensor counter reset.
-             *
-             * Do not add negative delta.
-             * Just create a new baseline.
+             * Device reboot / hardware counter reset.
              */
             counterStateStore
                 .setLastCounterValue(
                     currentCounter,
                 )
 
-            lastAcceptedDelta = 0
-            lastIgnoredDelta = 0
+            clearPending()
+
+            lastAcceptedDelta =
+                0
+
+            lastIgnoredDelta =
+                0
 
             lastStatus =
                 "Step counter baseline reset"
@@ -324,13 +382,19 @@ class StepSensorTracker(
 
                 reason =
                     "COUNTER_RESET",
+
+                movement =
+                    movementContext(),
             )
 
             return
         }
 
         val rawDelta =
-            (currentCounter - previousCounter)
+            (
+                    currentCounter -
+                            previousCounter
+                    )
                 .roundToInt()
                 .coerceAtLeast(0)
 
@@ -348,17 +412,22 @@ class StepSensorTracker(
 
                 reason =
                     "NO_DELTA",
+
+                movement =
+                    movementContext(),
             )
 
             return
         }
 
         /*
-         * Always move baseline forward.
+         * CRITICAL:
          *
-         * Important:
-         * If vehicle movement is rejected, we still update baseline
-         * so vehicle vibration steps are not counted later.
+         * Always consume / advance the hardware raw counter BEFORE
+         * deciding ACCEPT / HOLD / REJECT.
+         *
+         * Therefore rejected vehicle steps cannot leak into a
+         * future walking delta.
          */
         counterStateStore
             .setLastCounterValue(
@@ -370,10 +439,17 @@ class StepSensorTracker(
             MAX_SAFE_DELTA
         ) {
 
-            lastIgnoredDelta =
-                rawDelta
+            val ignored =
+                rawDelta +
+                        pendingSteps
 
-            lastAcceptedDelta = 0
+            clearPending()
+
+            lastIgnoredDelta =
+                ignored
+
+            lastAcceptedDelta =
+                0
 
             lastStatus =
                 "Large sensor jump ignored"
@@ -394,22 +470,160 @@ class StepSensorTracker(
 
                 reason =
                     "LARGE_DELTA_IGNORED",
+
+                movement =
+                    movementContext(),
             )
 
             return
         }
 
+        val movement =
+            movementContext()
+
+        when (movement.decision) {
+
+            StepMovementDecision.REJECT -> {
+
+                rejectVehicleDelta(
+                    rawDelta =
+                        rawDelta,
+
+                    rawCounter =
+                        currentCounter,
+
+                    previousCounter =
+                        previousCounter,
+
+                    movement =
+                        movement,
+                )
+            }
+
+            StepMovementDecision.HOLD -> {
+
+                holdPendingDelta(
+                    rawDelta =
+                        rawDelta,
+
+                    rawCounter =
+                        currentCounter,
+
+                    previousCounter =
+                        previousCounter,
+
+                    movement =
+                        movement,
+                )
+            }
+
+            StepMovementDecision.ACCEPT -> {
+
+                acceptSafeDelta(
+                    rawDelta =
+                        rawDelta,
+
+                    rawCounter =
+                        currentCounter,
+
+                    previousCounter =
+                        previousCounter,
+
+                    movement =
+                        movement,
+                )
+            }
+        }
+    }
+
+    private fun rejectVehicleDelta(
+        rawDelta: Int,
+        rawCounter: Float,
+        previousCounter: Float,
+        movement: StepMovementContext,
+    ) {
+
+        val rejected =
+            rawDelta +
+                    pendingSteps
+
+        clearPending()
+
+        lastIgnoredDelta =
+            rejected
+
+        lastAcceptedDelta =
+            0
+
+        lastStatus =
+            "Vehicle movement ignored"
+
+        listener.onStatusChanged(
+            lastStatus,
+        )
+
+        notifyDebug(
+            rawCounter =
+                rawCounter,
+
+            previousCounter =
+                previousCounter,
+
+            delta =
+                rawDelta,
+
+            reason =
+                "VEHICLE_REJECTED",
+
+            movement =
+                movement,
+        )
+    }
+
+    private fun holdPendingDelta(
+        rawDelta: Int,
+        rawCounter: Float,
+        previousCounter: Float,
+        movement: StepMovementContext,
+    ) {
+
+        val now =
+            SystemClock.elapsedRealtime()
+
+        if (pendingSteps == 0) {
+
+            pendingSinceElapsedMs =
+                now
+
+            pendingContainsVehicleRisk =
+                movement.vehicleRisk
+
+        } else {
+
+            pendingContainsVehicleRisk =
+                pendingContainsVehicleRisk ||
+                        movement.vehicleRisk
+        }
+
+        val newPendingTotal =
+            pendingSteps +
+                    rawDelta
+
         if (
-            shouldRejectMovement()
+            newPendingTotal >
+            MAX_PENDING_STEPS
         ) {
 
             lastIgnoredDelta =
-                rawDelta
+                newPendingTotal
 
-            lastAcceptedDelta = 0
+            lastAcceptedDelta =
+                0
+
+            clearPending()
 
             lastStatus =
-                "Vehicle movement ignored"
+                "Unverified movement ignored"
 
             listener.onStatusChanged(
                 lastStatus,
@@ -417,7 +631,7 @@ class StepSensorTracker(
 
             notifyDebug(
                 rawCounter =
-                    currentCounter,
+                    rawCounter,
 
                 previousCounter =
                     previousCounter,
@@ -426,21 +640,250 @@ class StepSensorTracker(
                     rawDelta,
 
                 reason =
-                    "VEHICLE_REJECTED",
+                    "PENDING_OVERFLOW_REJECTED",
+
+                movement =
+                    movement,
             )
 
             return
         }
 
+        pendingSteps =
+            newPendingTotal
+
+        lastAcceptedDelta =
+            0
+
+        lastIgnoredDelta =
+            0
+
+        lastStatus =
+            "Verifying movement"
+
+        listener.onStatusChanged(
+            lastStatus,
+        )
+
+        notifyDebug(
+            rawCounter =
+                rawCounter,
+
+            previousCounter =
+                previousCounter,
+
+            delta =
+                rawDelta,
+
+            reason =
+                "PENDING_VERIFICATION",
+
+            movement =
+                movement,
+        )
+
+        /*
+         * Important:
+         *
+         * Pending steps must be re-evaluated even when the user
+         * stops walking and therefore no new TYPE_STEP_COUNTER
+         * event arrives.
+         */
+        schedulePendingResolution()
+    }
+
+    private fun schedulePendingResolution() {
+
+        if (
+            pendingResolutionJob
+                ?.isActive == true
+        ) {
+            return
+        }
+
+        pendingResolutionJob =
+            trackerScope.launch {
+
+                while (started) {
+
+                    delay(
+                        PENDING_RECHECK_INTERVAL_MS,
+                    )
+
+                    val keepWaiting =
+                        eventMutex.withLock {
+
+                            resolvePendingWithoutSensorEvent()
+                        }
+
+                    if (!keepWaiting) {
+                        break
+                    }
+                }
+
+                pendingResolutionJob =
+                    null
+            }
+    }
+
+
+    private suspend fun resolvePendingWithoutSensorEvent():
+            Boolean {
+
+        if (
+            !started ||
+            pendingSteps <= 0
+        ) {
+            return false
+        }
+
+        val now =
+            SystemClock.elapsedRealtime()
+
+        val pendingAgeMs =
+            if (
+                pendingSinceElapsedMs > 0L
+            ) {
+                now -
+                        pendingSinceElapsedMs
+            } else {
+                0L
+            }
+
+        val movement =
+            movementContext()
+
+        val vehicleEvidenceInsidePending =
+            pendingSinceElapsedMs > 0L &&
+                    movement
+                        .lastVehicleEvidenceElapsedMs >
+                    0L &&
+                    movement
+                        .lastVehicleEvidenceElapsedMs >=
+                    pendingSinceElapsedMs
+
+        /*
+         * Confirmed car/bicycle:
+         * throw away the whole pending batch.
+         */
+        if (
+            movement.decision ==
+            StepMovementDecision.REJECT
+        ) {
+
+            rejectPendingSteps(
+                reason =
+                    "PENDING_VEHICLE_REJECTED",
+
+                movement =
+                    movement,
+            )
+
+            return false
+        }
+
+        /*
+         * Pending window overlapped vehicle evidence.
+         *
+         * Even if Activity Recognition later becomes ACCEPT,
+         * don't reward this ambiguous batch.
+         */
+        if (
+            movement.decision ==
+            StepMovementDecision.ACCEPT &&
+            (
+                    pendingContainsVehicleRisk ||
+                            vehicleEvidenceInsidePending
+                    )
+        ) {
+
+            rejectPendingSteps(
+                reason =
+                    "PENDING_VEHICLE_RISK_REJECTED",
+
+                movement =
+                    movement,
+            )
+
+            return false
+        }
+
+        /*
+         * Movement is now considered safe.
+         *
+         * We no longer require another hardware step event.
+         */
+        if (
+            movement.decision ==
+            StepMovementDecision.ACCEPT &&
+            pendingAgeMs >=
+            MIN_PENDING_VERIFICATION_MS
+        ) {
+
+            acceptPendingSteps(
+                movement =
+                    movement,
+            )
+
+            return false
+        }
+
+        /*
+         * Never keep unverified steps forever.
+         *
+         * For anti-cheat purposes an unresolved batch is discarded
+         * rather than guessed as walking.
+         */
+        if (
+            pendingAgeMs >=
+            MAX_PENDING_AGE_MS
+        ) {
+
+            rejectPendingSteps(
+                reason =
+                    "PENDING_TIMEOUT_REJECTED",
+
+                movement =
+                    movement,
+            )
+
+            return false
+        }
+
+        return true
+    }
+
+
+    private suspend fun acceptPendingSteps(
+        movement: StepMovementContext,
+    ) {
+
+        val accepted =
+            pendingSteps
+
+        if (accepted <= 0) {
+            clearPending(
+                cancelResolutionJob =
+                    false,
+            )
+            return
+        }
+
+        clearPending(
+            cancelResolutionJob =
+                false,
+        )
+
         val updatedSteps =
             repository.addSteps(
-                rawDelta,
+                accepted,
             )
 
         lastAcceptedDelta =
-            rawDelta
+            accepted
 
-        lastIgnoredDelta = 0
+        lastIgnoredDelta =
+            0
 
         lastStatus =
             "Step tracking active"
@@ -455,7 +898,169 @@ class StepSensorTracker(
 
         notifyDebug(
             rawCounter =
-                currentCounter,
+                lastRawCounter,
+
+            previousCounter =
+                lastRawCounter,
+
+            delta =
+                0,
+
+            reason =
+                "PENDING_ACCEPTED",
+
+            movement =
+                movement,
+        )
+    }
+
+
+    private fun rejectPendingSteps(
+        reason: String,
+        movement: StepMovementContext,
+    ) {
+
+        val rejected =
+            pendingSteps
+
+        clearPending(
+            cancelResolutionJob =
+                false,
+        )
+
+        lastAcceptedDelta =
+            0
+
+        lastIgnoredDelta =
+            rejected
+
+        lastStatus =
+            if (
+                movement.vehicleRisk
+            ) {
+                "Vehicle movement ignored"
+            } else {
+                "Unverified movement ignored"
+            }
+
+        listener.onStatusChanged(
+            lastStatus,
+        )
+
+        notifyDebug(
+            rawCounter =
+                lastRawCounter,
+
+            previousCounter =
+                lastRawCounter,
+
+            delta =
+                0,
+
+            reason =
+                reason,
+
+            movement =
+                movement,
+        )
+    }
+
+    private suspend fun acceptSafeDelta(
+        rawDelta: Int,
+        rawCounter: Float,
+        previousCounter: Float,
+        movement: StepMovementContext,
+    ) {
+
+        val now =
+            SystemClock.elapsedRealtime()
+
+        val hadPending =
+            pendingSteps > 0
+
+        val pendingAgeMs =
+            if (
+                hadPending &&
+                pendingSinceElapsedMs > 0L
+            ) {
+                now -
+                        pendingSinceElapsedMs
+            } else {
+                0L
+            }
+
+        val pendingExpired =
+            hadPending &&
+                    pendingAgeMs >
+                    MAX_PENDING_AGE_MS
+
+        val vehicleEvidenceInsidePending =
+            hadPending &&
+                    pendingSinceElapsedMs > 0L &&
+                    movement
+                        .lastVehicleEvidenceElapsedMs >
+                    0L &&
+                    movement
+                        .lastVehicleEvidenceElapsedMs >=
+                    pendingSinceElapsedMs
+
+        /*
+         * Pending deltas are credited only when they were held
+         * for harmless warm-up / classification delay.
+         *
+         * Any pending interval touched by vehicle evidence is
+         * discarded.
+         */
+        val discardPending =
+            pendingContainsVehicleRisk ||
+                    pendingExpired ||
+                    vehicleEvidenceInsidePending
+
+        val acceptedPending =
+            if (discardPending) {
+                0
+            } else {
+                pendingSteps
+            }
+
+        val ignoredPending =
+            if (discardPending) {
+                pendingSteps
+            } else {
+                0
+            }
+
+        clearPending()
+
+        val acceptedDelta =
+            rawDelta +
+                    acceptedPending
+
+        val updatedSteps =
+            repository.addSteps(
+                acceptedDelta,
+            )
+
+        lastAcceptedDelta =
+            acceptedDelta
+
+        lastIgnoredDelta =
+            ignoredPending
+
+        lastStatus =
+            "Step tracking active"
+
+        listener.onStepsChanged(
+            updatedSteps,
+        )
+
+        listener.onStatusChanged(
+            lastStatus,
+        )
+
+        notifyDebug(
+            rawCounter =
+                rawCounter,
 
             previousCounter =
                 previousCounter,
@@ -464,7 +1069,23 @@ class StepSensorTracker(
                 rawDelta,
 
             reason =
-                "ACCEPTED",
+                when {
+
+                    ignoredPending > 0 -> {
+                        "ACCEPTED_CURRENT_PENDING_REJECTED"
+                    }
+
+                    acceptedPending > 0 -> {
+                        "ACCEPTED_WITH_PENDING"
+                    }
+
+                    else -> {
+                        "ACCEPTED"
+                    }
+                },
+
+            movement =
+                movement,
         )
     }
 
@@ -473,11 +1094,35 @@ class StepSensorTracker(
         accuracy: Int,
     ) = Unit
 
+    private fun clearPending(
+        cancelResolutionJob: Boolean = true,
+    ) {
+
+        if (cancelResolutionJob) {
+
+            pendingResolutionJob
+                ?.cancel()
+
+            pendingResolutionJob =
+                null
+        }
+
+        pendingSteps =
+            0
+
+        pendingSinceElapsedMs =
+            0L
+
+        pendingContainsVehicleRisk =
+            false
+    }
+
     private fun notifyDebug(
         rawCounter: Float?,
         previousCounter: Float?,
         delta: Int,
         reason: String,
+        movement: StepMovementContext?,
     ) {
 
         val sensor =
@@ -488,40 +1133,62 @@ class StepSensorTracker(
 
                 appendLine("DEBUG")
                 appendLine("Registered: $registered")
+
                 appendLine(
                     "Sensor: ${
                         sensor?.name
                             ?: "none"
                     }"
                 )
+
                 appendLine(
                     "Vendor: ${
                         sensor?.vendor
                             ?: "none"
                     }"
                 )
+
                 appendLine(
                     "WakeUp: ${
                         sensor?.isWakeUpSensor
                             ?: false
                     }"
                 )
+
                 appendLine(
                     "Raw: ${
                         rawCounter
                             ?: "-"
                     }"
                 )
+
                 appendLine(
                     "Previous: ${
                         previousCounter
                             ?: "-"
                     }"
                 )
+
                 appendLine("Delta: $delta")
                 appendLine("Accepted delta: $lastAcceptedDelta")
                 appendLine("Ignored delta: $lastIgnoredDelta")
+                appendLine("Pending: $pendingSteps")
                 appendLine("Reason: $reason")
+
+                movement?.let {
+
+                    appendLine(
+                        "Movement: ${it.decision}",
+                    )
+
+                    appendLine(
+                        "Movement reason: ${it.reason}",
+                    )
+
+                    appendLine(
+                        it.debugSummary,
+                    )
+                }
             }
 
         listener.onDebugInfoChanged(
@@ -532,13 +1199,29 @@ class StepSensorTracker(
     companion object {
 
         /*
-         * Large jumps can happen after reboot bugs,
-         * bad sensor batching, or corrupted baseline.
-         *
-         * Keep this high enough for real daily walking recovery,
-         * but low enough to avoid impossible jumps.
+         * Existing large-jump guard.
          */
         private const val MAX_SAFE_DELTA =
             20_000
+
+        /*
+         * Pending quarantine is intentionally short.
+         */
+        private const val MAX_PENDING_AGE_MS =
+            45_000L
+
+        /*
+         * Safety cap for unverified steps.
+         */
+        private const val MAX_PENDING_STEPS =
+            250
+
+        private const val PENDING_RECHECK_INTERVAL_MS =
+            3_000L
+
+        private const val MIN_PENDING_VERIFICATION_MS =
+            12_000L
+
+
     }
 }
