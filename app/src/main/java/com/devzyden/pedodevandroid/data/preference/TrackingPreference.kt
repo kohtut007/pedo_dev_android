@@ -49,6 +49,21 @@ class TrackingPreference(
                 .apply()
         }
 
+    var manufacturerSetupPendingConfirmation: Boolean
+        get() =
+            prefs.getBoolean(
+                KEY_MANUFACTURER_SETUP_PENDING_CONFIRMATION,
+                false,
+            )
+        set(value) {
+            prefs.edit()
+                .putBoolean(
+                    KEY_MANUFACTURER_SETUP_PENDING_CONFIRMATION,
+                    value,
+                )
+                .apply()
+        }
+
     companion object {
 
         private const val PREF_NAME =
@@ -59,5 +74,8 @@ class TrackingPreference(
 
         private const val KEY_MANUFACTURER_SETUP_REVIEWED =
             "manufacturer_setup_reviewed"
+
+        private const val KEY_MANUFACTURER_SETUP_PENDING_CONFIRMATION =
+            "manufacturer_setup_pending_confirmation"
     }
 }

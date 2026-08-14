@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <style name="App.ActivityAnimation">
+        <item name="android:activityOpenEnterAnimation">@android:anim/fade_in</item>
+        <item name="android:activityOpenExitAnimation">@android:anim/fade_out</item>
+        <item name="android:activityCloseEnterAnimation">@android:anim/fade_in</item>
+        <item name="android:activityCloseExitAnimation">@android:anim/fade_out</item>
+    </style>
+
+    <!--
+        Some code or libraries may reference @style/App (without a dot).
+        Define a small alias style named "App" that delegates to the
+        app theme (Theme.App) so those references won't fail resource linking.
+    -->
+    <style name="App" parent="Theme.App" />
+
+    <style
+        name="App.Dialog"
+        parent="ThemeOverlay.MaterialComponents.MaterialAlertDialog">
+
+        <item name="colorPrimary">@color/colorPrimary</item>
+        <item name="colorSecondary">@color/colorAccent</item>
+
+        <item name="android:fontFamily">sans-serif-light</item>
+        <item name="fontFamily">sans-serif-light</item>
+
+    </style>
+
+</resources>

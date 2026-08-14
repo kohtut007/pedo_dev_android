@@ -7,44 +7,22 @@ import android.provider.Settings
 
 object ReliabilitySettingsNavigator {
 
-    /*
-     * Xiaomi:
-     * Opens Settings home.
+    /**
+     * Best default for PedoDev background setup.
      *
-     * User follows:
-     * Apps > Permissions > Background autostart
+     * Opens this app's system "App info" page.
+     *
+     * On the tested Xiaomi/Redmi device this screen exposes:
+     * - Autostart
+     * - Notifications
+     * - Permissions
+     * - Power / battery usage
      */
-    fun openDeviceSettings(
+    fun openAppInfo(
         context: Context,
     ) {
 
-        val intent =
-            Intent(
-                Settings.ACTION_SETTINGS,
-            ).apply {
-
-                addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK,
-                )
-            }
-
-        runCatching {
-            context.startActivity(intent)
-        }.onFailure {
-            openAppSettings(context)
-        }
-    }
-
-    /*
-     * App-specific settings.
-     *
-     * Useful for notification/battery/app permissions.
-     */
-    fun openAppSettings(
-        context: Context,
-    ) {
-
-        val intent =
+        val appInfoIntent =
             Intent(
                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 Uri.parse(
@@ -58,16 +36,24 @@ object ReliabilitySettingsNavigator {
             }
 
         runCatching {
-            context.startActivity(intent)
+
+            context.startActivity(
+                appInfoIntent,
+            )
+
+        }.onFailure {
+
+            openGeneralSettings(
+                context,
+            )
         }
     }
 
-    /*
-     * Android Doze optimization settings.
+    /**
+     * Generic Android battery optimization settings.
      *
-     * NOTE:
-     * This is NOT guaranteed to be Xiaomi's
-     * "No restrictions" screen.
+     * Keep this separate because Xiaomi's
+     * "No restrictions" UI may live under App info > Power.
      */
     fun openAndroidBatterySettings(
         context: Context,
@@ -84,9 +70,38 @@ object ReliabilitySettingsNavigator {
             }
 
         runCatching {
-            context.startActivity(intent)
+
+            context.startActivity(
+                intent,
+            )
+
         }.onFailure {
-            openAppSettings(context)
+
+            openAppInfo(
+                context,
+            )
+        }
+    }
+
+    private fun openGeneralSettings(
+        context: Context,
+    ) {
+
+        val intent =
+            Intent(
+                Settings.ACTION_SETTINGS,
+            ).apply {
+
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK,
+                )
+            }
+
+        runCatching {
+
+            context.startActivity(
+                intent,
+            )
         }
     }
 }

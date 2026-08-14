@@ -77,13 +77,12 @@ object DeviceReliabilityProvider {
                         "Xiaomi background tracking setup",
 
                     description =
-                        "Xiaomi, Redmi and POCO devices may stop step tracking after the app is removed from Recents. Complete these settings for reliable background tracking.",
+                        "Xiaomi, Redmi and POCO devices may stop step tracking after the app is removed from Recents.",
 
                     checklist =
                         listOf(
                             "Enable Background autostart",
                             "Set battery usage to No restrictions",
-                            "Allow step tracking notifications",
                             "Lock the app in Recents/background if available",
                         ),
 

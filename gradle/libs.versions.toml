@@ -23,4 +23,4 @@ androidx-constraintlayout = { group = "androidx.constraintlayout", name = "const
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
-
+legacy-kapt = { id = "com.android.legacy-kapt", version.ref = "agp" }

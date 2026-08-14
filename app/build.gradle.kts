@@ -1,7 +1,7 @@
 plugins {
-    alias(libs.plugins.android.application)
+    id("com.android.application")
+    id("com.google.devtools.ksp") version "2.3.10"
 }
-
 android {
     buildFeatures {
         viewBinding = true
@@ -79,6 +79,18 @@ dependencies {
 
     // workmanager
     implementation("androidx.work:work-runtime-ktx:2.10.2")
+
+    // room db
+    val roomVersion = "2.8.4"
+
+    implementation("androidx.room:room-runtime:$roomVersion")
+    implementation("androidx.room:room-ktx:$roomVersion")
+    ksp("androidx.room:room-compiler:$roomVersion")
+
+    implementation(
+        "com.google.android.gms:play-services-location:21.3.0"
+    )
+
 
 
 }
