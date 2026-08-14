@@ -1,21 +1,13 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <color name="colorPrimary">#0D47A1</color>
+    <color name="colorPrimaryDark">#08306B</color>
+    <color name="colorAccent">#00B0FF</color>
 
-    <color name="primary">#2563EB</color>
-
-    <color name="surface_background">#F7F8FA</color>
-
-    <color name="text_primary">#111827</color>
-    <color name="text_secondary">#6B7280</color>
-
-    <color name="card_stroke">#E5E7EB</color>
-
-    <color name="progress_track">#E5E7EB</color>
-
-    <color name="status_ready">#22C55E</color>
-
-    <color name="status_active">#22C55E</color>
-    <color name="status_inactive">#9CA3AF</color>
-    <color name="white">#FFFFFF</color>
-
+    <color name="status_ready">#2E7D32</color>
+    <color name="status_tracking">#1565C0</color>
+    <color name="status_warning">#F9A825</color>
+    <color name="status_error">#C62828</color>
+    <color name="status_interrupted">#D84315</color>
+    <color name="status_unknown">#757575</color>
+    <color name="black">#2C2C2C</color>
 </resources>

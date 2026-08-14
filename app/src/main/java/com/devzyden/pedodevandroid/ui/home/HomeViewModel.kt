@@ -8,13 +8,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
 class HomeViewModel(
     application: Application,
-) : AndroidViewModel(application) {
+) : AndroidViewModel(
+    application,
+) {
 
     private val repository =
         StepRepository(
@@ -26,26 +25,34 @@ class HomeViewModel(
             HomeUiState(),
         )
 
-    val uiState: StateFlow<HomeUiState> =
+    val uiState:
+            StateFlow<HomeUiState> =
         _uiState.asStateFlow()
 
     init {
 
-        observeSteps()
+        observeTodaySteps()
     }
 
     fun initializeTracking() {
 
-        if (!repository.isSupported()) {
+        if (
+            !repository.isSupported()
+        ) {
 
             _uiState.value =
                 _uiState.value.copy(
-                    isTracking = false,
-                    isLoading = false,
+                    sensorSupported =
+                        false,
+
+                    isTracking =
+                        false,
+
                     statusMessage =
                         "Step sensor unavailable",
+
                     errorMessage =
-                        "This device does not provide a compatible step sensor.",
+                        "This device does not provide a compatible step counter sensor.",
                 )
 
             return
@@ -53,73 +60,68 @@ class HomeViewModel(
 
         _uiState.value =
             _uiState.value.copy(
-                isTracking = true,
-                isLoading = false,
+                isTracking =
+                    true,
+
+                sensorSupported =
+                    true,
+
                 statusMessage =
-                    "Step tracking active",
+                    "Waiting for the first reading",
+
+                errorMessage =
+                    null,
             )
-
-        viewModelScope.launch {
-            repository.ensureToday()
-        }
     }
 
-    /*
-     * Kept for MainActivity compatibility.
-     * DataStore Flow already updates automatically.
-     */
-    fun refreshSteps() {
+    fun setTrackingStopped() {
 
-        viewModelScope.launch {
-            repository.ensureToday()
-        }
+        _uiState.value =
+            _uiState.value.copy(
+                isTracking =
+                    false,
+
+                statusMessage =
+                    "Step tracking stopped",
+            )
     }
 
-    /*
-     * No polling is required anymore.
-     */
-    fun startVisibleRefresh() = Unit
-
-    fun stopVisibleRefresh() = Unit
-
-    private fun observeSteps() {
+    private fun observeTodaySteps() {
 
         viewModelScope.launch {
 
-            repository.stepState.collect { state ->
+            repository
+                .observeTodaySteps()
+                .collect {
+                        steps ->
 
-                _uiState.value =
-                    _uiState.value.copy(
-                        steps =
-                            state.steps,
-                        lastUpdated =
-                            formatLastUpdated(
-                                state.lastUpdatedAt,
-                            ),
-                    )
-            }
+                    _uiState.value =
+                        _uiState.value.copy(
+                            steps =
+                                steps,
+
+                            lastUpdatedAt =
+                                System.currentTimeMillis(),
+
+                            statusMessage =
+                                when {
+
+                                    !_uiState
+                                        .value
+                                        .isTracking -> {
+                                        "Step tracking is not enabled"
+                                    }
+
+                                    steps == 0 -> {
+                                        "Waiting for the first reading"
+                                    }
+
+                                    else -> {
+                                        "Step tracking active"
+                                    }
+                                },
+                        )
+                }
         }
-    }
-
-    private fun formatLastUpdated(
-        timestamp: Long,
-    ): String? {
-
-        if (timestamp <= 0L) {
-            return null
-        }
-
-        return Instant
-            .ofEpochMilli(
-                timestamp,
-            )
-            .atZone(
-                ZoneId.systemDefault(),
-            )
-            .format(
-                DateTimeFormatter.ofPattern(
-                    "h:mm a",
-                ),
-            )
     }
 }

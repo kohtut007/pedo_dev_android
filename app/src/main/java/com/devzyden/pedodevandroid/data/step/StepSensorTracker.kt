@@ -5,7 +5,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
-import android.util.Log
+import com.devzyden.pedodevandroid.data.repository.StepRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -17,7 +17,8 @@ import kotlin.math.roundToInt
 
 class StepSensorTracker(
     context: Context,
-    private val stepDataStore: StepDataStore,
+    private val repository: StepRepository,
+    private val counterStateStore: StepCounterStateStore,
     private val shouldRejectMovement: () -> Boolean,
     private val listener: Listener,
 ) : SensorEventListener {
@@ -34,131 +35,183 @@ class StepSensorTracker(
 
         fun onSensorUnavailable()
 
-        fun onDebugInfo(
-            info: StepDebugInfo,
+        fun onDebugInfoChanged(
+            debugText: String,
         )
     }
 
-    private val sensorManager =
+    private val appContext =
         context.applicationContext
-            .getSystemService(
-                Context.SENSOR_SERVICE,
-            ) as SensorManager
 
-    private val stepCounter =
+    private val sensorManager =
+        appContext.getSystemService(
+            Context.SENSOR_SERVICE,
+        ) as SensorManager
+
+    private val stepCounterSensor =
         sensorManager.getDefaultSensor(
             Sensor.TYPE_STEP_COUNTER,
         )
 
-    private val scope =
+    private val trackerScope =
         CoroutineScope(
             SupervisorJob() +
                     Dispatchers.Default,
         )
 
-    /*
-     * Prevent multiple sensor events from racing while
-     * reading/updating DataStore.
-     */
     private val eventMutex =
         Mutex()
+
+    @Volatile
+    private var started =
+        false
 
     @Volatile
     private var registered =
         false
 
+    @Volatile
+    private var lastRawCounter:
+            Float? = null
+
+    @Volatile
+    private var lastAcceptedDelta =
+        0
+
+    @Volatile
+    private var lastIgnoredDelta =
+        0
+
+    @Volatile
+    private var lastStatus =
+        "Step tracking not started"
+
     fun start(): Boolean {
 
-        if (registered) {
-            return true
+        if (started) {
+            return registered
         }
 
-        val sensor =
-            stepCounter
-                ?: run {
+        if (stepCounterSensor == null) {
 
-                    listener.onDebugInfo(
-                        StepDebugInfo(
-                            registered = false,
-                            sensorName =
-                                "STEP_COUNTER unavailable",
-                            status =
-                                "Sensor unavailable",
-                        ),
-                    )
+            started = false
+            registered = false
 
-                    listener.onSensorUnavailable()
-
-                    return false
-                }
-
-        /*
-         * Stepsy-style registration:
-         *
-         * SENSOR_DELAY_UI
-         * + 1 second max report latency.
-         */
-        registered =
-            sensorManager.registerListener(
-                this,
-                sensor,
-                SensorManager.SENSOR_DELAY_UI,
-                MAX_REPORT_LATENCY_US,
-            )
-
-        Log.d(
-            TAG,
-            """
-            STEP_COUNTER
-            registered=$registered
-            name=${sensor.name}
-            vendor=${sensor.vendor}
-            version=${sensor.version}
-            wakeUp=${sensor.isWakeUpSensor}
-            """.trimIndent(),
-        )
-
-        listener.onDebugInfo(
-            StepDebugInfo(
-                registered =
-                    registered,
-                sensorName =
-                    sensor.name,
-                sensorVendor =
-                    sensor.vendor,
-                totalSteps =
-                    0,
-                status =
-                    if (registered) {
-                        "Sensor registered"
-                    } else {
-                        "Sensor registration failed"
-                    },
-            ),
-        )
-
-        if (!registered) {
+            lastStatus =
+                "Step counter sensor unavailable"
 
             listener.onSensorUnavailable()
+
+            notifyDebug(
+                rawCounter = null,
+                previousCounter = null,
+                delta = 0,
+                reason = "SENSOR_UNAVAILABLE",
+            )
 
             return false
         }
 
-        scope.launch {
+        started = true
 
-            stepDataStore.ensureToday()
+        registered =
+            sensorManager.registerListener(
+                this,
+                stepCounterSensor,
+                SensorManager.SENSOR_DELAY_UI,
+                0,
+            )
+
+        if (!registered) {
+
+            started = false
+
+            lastStatus =
+                "Step counter registration failed"
+
+            listener.onSensorUnavailable()
+
+            notifyDebug(
+                rawCounter = null,
+                previousCounter = null,
+                delta = 0,
+                reason = "REGISTER_FAILED",
+            )
+
+            return false
+        }
+
+        trackerScope.launch {
+
+            val todaySteps =
+                repository.getTodaySteps()
 
             listener.onStepsChanged(
-                stepDataStore.getSteps(),
+                todaySteps,
+            )
+
+            lastStatus =
+                "Waiting for the first reading"
+
+            listener.onStatusChanged(
+                lastStatus,
+            )
+
+            notifyDebug(
+                rawCounter = null,
+                previousCounter = null,
+                delta = 0,
+                reason = "REGISTERED",
             )
         }
 
-        listener.onStatusChanged(
-            "Step tracking active",
-        )
-
         return true
     }
+
+    fun stop() {
+
+        if (!started) {
+            return
+        }
+
+        sensorManager.unregisterListener(
+            this,
+        )
+
+        started = false
+        registered = false
+
+        lastStatus =
+            "Step tracking stopped"
+
+        listener.onStatusChanged(
+            lastStatus,
+        )
+
+        notifyDebug(
+            rawCounter =
+                lastRawCounter,
+
+            previousCounter =
+                lastRawCounter,
+
+            delta =
+                0,
+
+            reason =
+                "STOPPED",
+        )
+    }
+
+    fun release() {
+
+        stop()
+
+        trackerScope.cancel()
+    }
+
+    fun isSupported(): Boolean =
+        stepCounterSensor != null
 
     override fun onSensorChanged(
         event: SensorEvent,
@@ -171,343 +224,321 @@ class StepSensorTracker(
             return
         }
 
-        if (event.values.isEmpty()) {
+        if (
+            event.values.isEmpty()
+        ) {
             return
         }
 
         val currentCounter =
             event.values[0]
 
-        Log.d(
-            TAG,
-            "raw=$currentCounter",
-        )
-
-        scope.launch {
+        trackerScope.launch {
 
             eventMutex.withLock {
 
-                processCounter(
+                processStepCounterReading(
                     currentCounter,
                 )
             }
         }
     }
 
-    private suspend fun processCounter(
+    private suspend fun processStepCounterReading(
         currentCounter: Float,
     ) {
 
-        stepDataStore.ensureToday()
-
         val previousCounter =
-            stepDataStore
+            counterStateStore
                 .getLastCounterValue()
 
-        /*
-         * First sensor event becomes baseline.
-         */
+        lastRawCounter =
+            currentCounter
+
         if (previousCounter == null) {
 
-            stepDataStore
+            counterStateStore
                 .setLastCounterValue(
                     currentCounter,
                 )
 
-            listener.onDebugInfo(
-                StepDebugInfo(
-                    registered = true,
-                    sensorName =
-                        stepCounter?.name
-                            ?: "Unknown",
-                    sensorVendor =
-                        stepCounter?.vendor
-                            ?: "Unknown",
-                    rawCounter =
-                        currentCounter,
-                    previousCounter =
-                        null,
-                    rawDelta =
-                        0,
-                    acceptedDelta =
-                        0,
-                    totalSteps =
-                        stepDataStore.getSteps(),
-                    vehicleBlocked =
-                        false,
-                    status =
-                        "Baseline initialized",
-                ),
-            )
+            lastStatus =
+                "Waiting for movement"
 
             listener.onStatusChanged(
-                "Step counter ready",
+                lastStatus,
+            )
+
+            notifyDebug(
+                rawCounter =
+                    currentCounter,
+
+                previousCounter =
+                    null,
+
+                delta =
+                    0,
+
+                reason =
+                    "BASELINE_CREATED",
             )
 
             return
         }
 
-        /*
-         * TYPE_STEP_COUNTER normally resets after reboot.
-         */
         if (
             currentCounter <
             previousCounter
         ) {
 
-            stepDataStore
+            /*
+             * Device reboot or sensor counter reset.
+             *
+             * Do not add negative delta.
+             * Just create a new baseline.
+             */
+            counterStateStore
                 .setLastCounterValue(
                     currentCounter,
                 )
 
-            listener.onDebugInfo(
-                StepDebugInfo(
-                    registered = true,
-                    sensorName =
-                        stepCounter?.name
-                            ?: "Unknown",
-                    sensorVendor =
-                        stepCounter?.vendor
-                            ?: "Unknown",
-                    rawCounter =
-                        currentCounter,
-                    previousCounter =
-                        previousCounter,
-                    totalSteps =
-                        stepDataStore.getSteps(),
-                    status =
-                        "Counter reset detected",
-                ),
+            lastAcceptedDelta = 0
+            lastIgnoredDelta = 0
+
+            lastStatus =
+                "Step counter baseline reset"
+
+            listener.onStatusChanged(
+                lastStatus,
+            )
+
+            notifyDebug(
+                rawCounter =
+                    currentCounter,
+
+                previousCounter =
+                    previousCounter,
+
+                delta =
+                    0,
+
+                reason =
+                    "COUNTER_RESET",
             )
 
             return
         }
 
         val rawDelta =
-            (
-                    currentCounter -
-                            previousCounter
-                    )
+            (currentCounter - previousCounter)
                 .roundToInt()
                 .coerceAtLeast(0)
+
+        if (rawDelta == 0) {
+
+            notifyDebug(
+                rawCounter =
+                    currentCounter,
+
+                previousCounter =
+                    previousCounter,
+
+                delta =
+                    0,
+
+                reason =
+                    "NO_DELTA",
+            )
+
+            return
+        }
 
         /*
          * Always move baseline forward.
          *
-         * Rejected vehicle movement must never be replayed
-         * as valid walking later.
+         * Important:
+         * If vehicle movement is rejected, we still update baseline
+         * so vehicle vibration steps are not counted later.
          */
-        stepDataStore
+        counterStateStore
             .setLastCounterValue(
                 currentCounter,
             )
 
-        if (rawDelta <= 0) {
-
-            listener.onDebugInfo(
-                StepDebugInfo(
-                    registered = true,
-                    sensorName =
-                        stepCounter?.name
-                            ?: "Unknown",
-                    sensorVendor =
-                        stepCounter?.vendor
-                            ?: "Unknown",
-                    rawCounter =
-                        currentCounter,
-                    previousCounter =
-                        previousCounter,
-                    rawDelta =
-                        0,
-                    acceptedDelta =
-                        0,
-                    totalSteps =
-                        stepDataStore.getSteps(),
-                    status =
-                        "No step delta",
-                ),
-            )
-
-            return
-        }
-
-        /*
-         * Protect from broken/corrupted huge sensor jumps.
-         */
         if (
             rawDelta >
-            MAX_REASONABLE_RAW_DELTA
+            MAX_SAFE_DELTA
         ) {
 
-            listener.onDebugInfo(
-                StepDebugInfo(
-                    registered = true,
-                    sensorName =
-                        stepCounter?.name
-                            ?: "Unknown",
-                    sensorVendor =
-                        stepCounter?.vendor
-                            ?: "Unknown",
-                    rawCounter =
-                        currentCounter,
-                    previousCounter =
-                        previousCounter,
-                    rawDelta =
-                        rawDelta,
-                    acceptedDelta =
-                        0,
-                    totalSteps =
-                        stepDataStore.getSteps(),
-                    status =
-                        "Unusual delta ignored",
-                ),
-            )
+            lastIgnoredDelta =
+                rawDelta
+
+            lastAcceptedDelta = 0
+
+            lastStatus =
+                "Large sensor jump ignored"
 
             listener.onStatusChanged(
-                "Unusual movement ignored",
+                lastStatus,
+            )
+
+            notifyDebug(
+                rawCounter =
+                    currentCounter,
+
+                previousCounter =
+                    previousCounter,
+
+                delta =
+                    rawDelta,
+
+                reason =
+                    "LARGE_DELTA_IGNORED",
             )
 
             return
         }
 
-        /*
-         * Negative validation only.
-         *
-         * WALKING confirmation is NOT required.
-         */
-        if (shouldRejectMovement()) {
+        if (
+            shouldRejectMovement()
+        ) {
 
-            listener.onDebugInfo(
-                StepDebugInfo(
-                    registered = true,
-                    sensorName =
-                        stepCounter?.name
-                            ?: "Unknown",
-                    sensorVendor =
-                        stepCounter?.vendor
-                            ?: "Unknown",
-                    rawCounter =
-                        currentCounter,
-                    previousCounter =
-                        previousCounter,
-                    rawDelta =
-                        rawDelta,
-                    acceptedDelta =
-                        0,
-                    totalSteps =
-                        stepDataStore.getSteps(),
-                    vehicleBlocked =
-                        true,
-                    status =
-                        "Vehicle movement ignored",
-                ),
-            )
+            lastIgnoredDelta =
+                rawDelta
+
+            lastAcceptedDelta = 0
+
+            lastStatus =
+                "Vehicle movement ignored"
 
             listener.onStatusChanged(
-                "Vehicle movement ignored",
+                lastStatus,
+            )
+
+            notifyDebug(
+                rawCounter =
+                    currentCounter,
+
+                previousCounter =
+                    previousCounter,
+
+                delta =
+                    rawDelta,
+
+                reason =
+                    "VEHICLE_REJECTED",
             )
 
             return
         }
 
-        /*
-         * Stage A:
-         * raw hardware step delta is accepted.
-         *
-         * Stage B will add ShakeGuard here.
-         */
         val updatedSteps =
-            stepDataStore.addSteps(
+            repository.addSteps(
                 rawDelta,
             )
 
-        listener.onDebugInfo(
-            StepDebugInfo(
-                registered = true,
-                sensorName =
-                    stepCounter?.name
-                        ?: "Unknown",
-                sensorVendor =
-                    stepCounter?.vendor
-                        ?: "Unknown",
-                rawCounter =
-                    currentCounter,
-                previousCounter =
-                    previousCounter,
-                rawDelta =
-                    rawDelta,
-                acceptedDelta =
-                    rawDelta,
-                totalSteps =
-                    updatedSteps,
-                vehicleBlocked =
-                    false,
-                status =
-                    "Steps accepted",
-            ),
-        )
+        lastAcceptedDelta =
+            rawDelta
+
+        lastIgnoredDelta = 0
+
+        lastStatus =
+            "Step tracking active"
 
         listener.onStepsChanged(
             updatedSteps,
         )
 
         listener.onStatusChanged(
-            "Step tracking active",
-        )
-    }
-
-    fun stop() {
-
-        if (!registered) {
-            return
-        }
-
-        sensorManager.unregisterListener(
-            this,
+            lastStatus,
         )
 
-        registered =
-            false
+        notifyDebug(
+            rawCounter =
+                currentCounter,
 
-        listener.onDebugInfo(
-            StepDebugInfo(
-                registered = false,
-                sensorName =
-                    stepCounter?.name
-                        ?: "Unknown",
-                sensorVendor =
-                    stepCounter?.vendor
-                        ?: "Unknown",
-                status =
-                    "Sensor stopped",
-            ),
+            previousCounter =
+                previousCounter,
+
+            delta =
+                rawDelta,
+
+            reason =
+                "ACCEPTED",
         )
     }
-
-    fun release() {
-
-        stop()
-
-        scope.cancel()
-    }
-
-    fun isSupported(): Boolean =
-        stepCounter != null
 
     override fun onAccuracyChanged(
         sensor: Sensor?,
         accuracy: Int,
     ) = Unit
 
+    private fun notifyDebug(
+        rawCounter: Float?,
+        previousCounter: Float?,
+        delta: Int,
+        reason: String,
+    ) {
+
+        val sensor =
+            stepCounterSensor
+
+        val debugText =
+            buildString {
+
+                appendLine("DEBUG")
+                appendLine("Registered: $registered")
+                appendLine(
+                    "Sensor: ${
+                        sensor?.name
+                            ?: "none"
+                    }"
+                )
+                appendLine(
+                    "Vendor: ${
+                        sensor?.vendor
+                            ?: "none"
+                    }"
+                )
+                appendLine(
+                    "WakeUp: ${
+                        sensor?.isWakeUpSensor
+                            ?: false
+                    }"
+                )
+                appendLine(
+                    "Raw: ${
+                        rawCounter
+                            ?: "-"
+                    }"
+                )
+                appendLine(
+                    "Previous: ${
+                        previousCounter
+                            ?: "-"
+                    }"
+                )
+                appendLine("Delta: $delta")
+                appendLine("Accepted delta: $lastAcceptedDelta")
+                appendLine("Ignored delta: $lastIgnoredDelta")
+                appendLine("Reason: $reason")
+            }
+
+        listener.onDebugInfoChanged(
+            debugText,
+        )
+    }
+
     companion object {
 
-        private const val TAG =
-            "PedoStepSensor"
-
-        private const val MAX_REPORT_LATENCY_US =
-            1_000_000
-
-        private const val MAX_REASONABLE_RAW_DELTA =
-            2_000
+        /*
+         * Large jumps can happen after reboot bugs,
+         * bad sensor batching, or corrupted baseline.
+         *
+         * Keep this high enough for real daily walking recovery,
+         * but low enough to avoid impossible jumps.
+         */
+        private const val MAX_SAFE_DELTA =
+            20_000
     }
 }
