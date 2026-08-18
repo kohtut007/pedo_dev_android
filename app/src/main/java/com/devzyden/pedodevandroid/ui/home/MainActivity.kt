@@ -14,6 +14,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.devzyden.pedodevandroid.data.preference.TrackingPreference
 import com.devzyden.pedodevandroid.data.service.StepTrackingForegroundService
+import com.devzyden.pedodevandroid.data.step.StepCounterStateStore
 import com.devzyden.pedodevandroid.databinding.ActivityMainBinding
 import com.devzyden.pedodevandroid.util.reliability.DeviceFamily
 import com.devzyden.pedodevandroid.util.reliability.DeviceReliabilityProvider
@@ -30,6 +31,9 @@ class MainActivity : AppCompatActivity() {
     private val viewModel: HomeViewModel by viewModels()
 
     private lateinit var trackingPreference: TrackingPreference
+
+    private var trackingStartInProgress =
+        false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -183,17 +187,44 @@ class MainActivity : AppCompatActivity() {
 
     private fun startStepTracking() {
 
-        trackingPreference.trackingEnabled = true
+        if (trackingStartInProgress) {
+            return
+        }
 
-        viewModel.initializeTracking()
+        trackingStartInProgress =
+            true
 
-        StepTrackingForegroundService.start(
-            this,
-        )
+        lifecycleScope.launch {
 
-        updateReliabilityCard()
+            try {
 
-        maybeShowManufacturerSetup()
+                /*
+                 * A user-disabled interval is not process-death recovery.
+                 * Start a fresh hardware baseline so those steps cannot be
+                 * imported when tracking is intentionally re-enabled.
+                 */
+                StepCounterStateStore(
+                    applicationContext,
+                ).clearCounterBaseline()
+
+                trackingPreference.trackingEnabled = true
+
+                viewModel.initializeTracking()
+
+                StepTrackingForegroundService.start(
+                    this@MainActivity,
+                )
+
+                updateReliabilityCard()
+
+                maybeShowManufacturerSetup()
+
+            } finally {
+
+                trackingStartInProgress =
+                    false
+            }
+        }
     }
 
     private fun stopStepTracking() {
@@ -429,7 +460,7 @@ class MainActivity : AppCompatActivity() {
         val formatter = NumberFormat.getIntegerInstance()
 
         val formattedSteps = formatter.format(
-            state.steps,
+            state.displayedSteps,
         )
 
         val formattedGoal = formatter.format(
@@ -442,7 +473,14 @@ class MainActivity : AppCompatActivity() {
 
         binding.tvStepCount.text = formattedSteps
 
-        binding.tvGoalProgress.text = "of $formattedGoal steps"
+        binding.tvGoalProgress.text =
+            if (
+                state.recoveredUnvalidatedSteps > 0
+            ) {
+                "of $formattedGoal validated steps"
+            } else {
+                "of $formattedGoal steps"
+            }
 
         binding.progressSteps.max = state.dailyGoal
 
@@ -461,6 +499,16 @@ class MainActivity : AppCompatActivity() {
 
             !state.sensorSupported -> {
                 "This device does not provide a compatible step counter sensor."
+            }
+
+            state.recoveredUnvalidatedSteps > 0 -> {
+                val recovered =
+                    formatter.format(
+                        state.recoveredUnvalidatedSteps,
+                    )
+
+                "$recovered steps were recovered after tracking was interrupted. " +
+                        "They are shown in the total but excluded from validated goal progress because historical movement could not be checked."
             }
 
             state.isTracking && state.steps == 0 -> {

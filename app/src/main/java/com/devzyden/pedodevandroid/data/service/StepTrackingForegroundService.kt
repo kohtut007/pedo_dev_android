@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import com.devzyden.pedodevandroid.R
 import com.devzyden.pedodevandroid.data.activity.VehicleActivityFilter
@@ -18,6 +19,7 @@ import com.devzyden.pedodevandroid.data.repository.StepRepository
 import com.devzyden.pedodevandroid.data.step.StepCounterStateStore
 import com.devzyden.pedodevandroid.data.step.StepSensorTracker
 import com.devzyden.pedodevandroid.ui.home.MainActivity
+import com.devzyden.pedodevandroid.util.debug.StepDiagnosticLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -60,6 +62,17 @@ class StepTrackingForegroundService :
     private var currentDebugText =
         ""
 
+    private val serviceInstanceId =
+        Integer.toHexString(
+            System.identityHashCode(this),
+        )
+
+    private var notificationUpdateCount =
+        0L
+
+    private var lastNotificationLogElapsedMs =
+        0L
+
     override fun onCreate() {
 
         super.onCreate()
@@ -68,6 +81,10 @@ class StepTrackingForegroundService :
             TrackingPreference(
                 applicationContext,
             )
+
+        logProcessEvent(
+            "serviceOnCreate=true",
+        )
 
         stepRepository =
             StepRepository(
@@ -121,6 +138,13 @@ class StepTrackingForegroundService :
         startId: Int,
     ): Int {
 
+        logProcessEvent(
+            "serviceOnStartCommand=true " +
+                    "intentNull=${intent == null} " +
+                    "action=${intent?.action ?: "null"} " +
+                    "flags=$flags startId=$startId",
+        )
+
         if (
             intent?.action ==
             ACTION_STOP
@@ -151,7 +175,10 @@ class StepTrackingForegroundService :
             currentStatus =
                 "Step tracking disabled"
 
-            updateNotification()
+            updateNotification(
+                reason =
+                    "tracking_disabled",
+            )
 
             stopForeground(
                 STOP_FOREGROUND_REMOVE,
@@ -181,7 +208,16 @@ class StepTrackingForegroundService :
                 "Step sensor unavailable"
             }
 
-        updateNotification()
+        updateNotification(
+            reason =
+                "tracking_started",
+        )
+
+        if (intent == null) {
+            logProcessEvent(
+                "startStickyRestartWithNullIntent=true startId=$startId",
+            )
+        }
 
         return START_STICKY
     }
@@ -200,7 +236,24 @@ class StepTrackingForegroundService :
 
         serviceScope.cancel()
 
+        logProcessEvent(
+            "serviceOnDestroy=true",
+        )
+
         super.onDestroy()
+    }
+
+    override fun onTaskRemoved(
+        rootIntent: Intent?,
+    ) {
+
+        logProcessEvent(
+            "serviceOnTaskRemoved=true rootIntentNull=${rootIntent == null}",
+        )
+
+        super.onTaskRemoved(
+            rootIntent,
+        )
     }
 
     override fun onBind(
@@ -225,7 +278,10 @@ class StepTrackingForegroundService :
                 "Step tracking active"
             }
 
-        updateNotification()
+        updateNotification(
+            reason =
+                "steps_changed",
+        )
     }
 
     override fun onStatusChanged(
@@ -235,7 +291,10 @@ class StepTrackingForegroundService :
         currentStatus =
             message
 
-        updateNotification()
+        updateNotification(
+            reason =
+                "status_changed",
+        )
     }
 
     override fun onSensorUnavailable() {
@@ -243,7 +302,10 @@ class StepTrackingForegroundService :
         currentStatus =
             "Step sensor unavailable"
 
-        updateNotification()
+        updateNotification(
+            reason =
+                "sensor_unavailable",
+        )
     }
 
     override fun onDebugInfoChanged(
@@ -253,7 +315,10 @@ class StepTrackingForegroundService :
         currentDebugText =
             debugText
 
-        updateNotification()
+        updateNotification(
+            reason =
+                "tracker_debug_changed",
+        )
     }
 
     private fun observeTodaySteps() {
@@ -267,7 +332,10 @@ class StepTrackingForegroundService :
                     currentSteps =
                         steps.coerceAtLeast(0)
 
-                    updateNotification()
+                    updateNotification(
+                        reason =
+                            "persisted_steps_changed",
+                    )
                 }
         }
     }
@@ -276,6 +344,10 @@ class StepTrackingForegroundService :
 
         val notification =
             buildNotification()
+
+        logNotificationEvent(
+            "startForeground=true notificationId=$NOTIFICATION_ID",
+        )
 
         if (
             Build.VERSION.SDK_INT >=
@@ -296,9 +368,16 @@ class StepTrackingForegroundService :
                 notification,
             )
         }
+
+        logNotificationEvent(
+            "notificationPosted=true source=startForeground " +
+                    "notificationId=$NOTIFICATION_ID",
+        )
     }
 
-    private fun updateNotification() {
+    private fun updateNotification(
+        reason: String,
+    ) {
 
         val manager =
             getSystemService(
@@ -308,6 +387,10 @@ class StepTrackingForegroundService :
         manager.notify(
             NOTIFICATION_ID,
             buildNotification(),
+        )
+
+        logNotificationUpdate(
+            reason,
         )
     }
 
@@ -327,6 +410,28 @@ class StepTrackingForegroundService :
 
         val progressText =
             "$formattedSteps / 8,000 steps"
+
+        val notificationTitle =
+            when {
+
+                currentStatus.contains(
+                    "disabled",
+                    ignoreCase = true,
+                ) -> {
+                    "Step tracking disabled"
+                }
+
+                currentStatus.contains(
+                    "unavailable",
+                    ignoreCase = true,
+                ) -> {
+                    "Step sensor unavailable"
+                }
+
+                else -> {
+                    "Step tracking active"
+                }
+            }
 
         val expandedText =
             buildString {
@@ -362,10 +467,10 @@ class StepTrackingForegroundService :
                 R.drawable.ic_steps_24,
             )
             .setContentTitle(
-                progressText,
+                notificationTitle,
             )
             .setContentText(
-                currentStatus,
+                "$progressText - $currentStatus",
             )
             .setStyle(
                 NotificationCompat
@@ -385,7 +490,11 @@ class StepTrackingForegroundService :
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setCategory(
-                NotificationCompat.CATEGORY_STATUS,
+                NotificationCompat.CATEGORY_SERVICE,
+            )
+            .setForegroundServiceBehavior(
+                NotificationCompat
+                    .FOREGROUND_SERVICE_IMMEDIATE,
             )
             .setPriority(
                 NotificationCompat.PRIORITY_LOW,
@@ -404,6 +513,10 @@ class StepTrackingForegroundService :
     private fun stopTrackingService(
         userInitiated: Boolean,
     ) {
+
+        logNotificationEvent(
+            "stopRequested=true userInitiated=$userInitiated",
+        )
 
         if (userInitiated) {
 
@@ -427,6 +540,74 @@ class StepTrackingForegroundService :
         )
 
         stopSelf()
+    }
+
+    private fun logNotificationEvent(
+        event: String,
+    ) {
+
+        StepDiagnosticLog.d(
+            context = this,
+            tag = STEP_NOTIFICATION_TAG,
+            message = "$event ${diagnosticContext()}",
+        )
+    }
+
+    private fun logProcessEvent(
+        event: String,
+    ) {
+
+        StepDiagnosticLog.d(
+            context = this,
+            tag = STEP_PROCESS_TAG,
+            message = "$event ${diagnosticContext()}",
+        )
+    }
+
+    private fun logNotificationUpdate(
+        reason: String,
+    ) {
+        notificationUpdateCount +=
+            1L
+
+        val nowElapsedMs =
+            SystemClock.elapsedRealtime()
+
+        val shouldLog =
+            notificationUpdateCount <= 2L ||
+                    nowElapsedMs - lastNotificationLogElapsedMs >=
+                    NOTIFICATION_LOG_INTERVAL_MS
+
+        if (!shouldLog) {
+            return
+        }
+
+        lastNotificationLogElapsedMs =
+            nowElapsedMs
+
+        logNotificationEvent(
+            "notificationUpdateCalled=true " +
+                    "updateCount=$notificationUpdateCount " +
+                    "notificationId=$NOTIFICATION_ID reason=$reason",
+        )
+    }
+
+    private fun diagnosticContext(): String {
+
+        val trackingEnabled =
+            if (
+                this::trackingPreference
+                    .isInitialized
+            ) {
+                trackingPreference
+                    .trackingEnabled
+            } else {
+                false
+            }
+
+        return "trackingEnabled=$trackingEnabled " +
+                "manufacturer=${Build.MANUFACTURER} " +
+                "serviceInstance=$serviceInstanceId"
     }
 
     private fun openAppPendingIntent():
@@ -512,6 +693,15 @@ class StepTrackingForegroundService :
     }
 
     companion object {
+
+        private const val STEP_PROCESS_TAG =
+            "STEP_PROCESS"
+
+        private const val STEP_NOTIFICATION_TAG =
+            "STEP_NOTIFICATION"
+
+        private const val NOTIFICATION_LOG_INTERVAL_MS =
+            30_000L
 
         private const val CHANNEL_ID =
             "daily_step_tracking"

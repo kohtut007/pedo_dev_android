@@ -4,10 +4,13 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.devzyden.pedodevandroid.data.repository.StepRepository
+import com.devzyden.pedodevandroid.data.step.StepCounterStateStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 
 class HomeViewModel(
     application: Application,
@@ -17,6 +20,11 @@ class HomeViewModel(
 
     private val repository =
         StepRepository(
+            application,
+        )
+
+    private val counterStateStore =
+        StepCounterStateStore(
             application,
         )
 
@@ -92,13 +100,25 @@ class HomeViewModel(
 
             repository
                 .observeTodaySteps()
+                .combine(
+                    counterStateStore
+                        .observeRecoveredUnvalidatedSteps(
+                            LocalDate.now().toString(),
+                        ),
+                ) { steps, recoveredSteps ->
+
+                    steps to recoveredSteps
+                }
                 .collect {
-                        steps ->
+                        (steps, recoveredSteps) ->
 
                     _uiState.value =
                         _uiState.value.copy(
                             steps =
                                 steps,
+
+                            recoveredUnvalidatedSteps =
+                                recoveredSteps,
 
                             lastUpdatedAt =
                                 System.currentTimeMillis(),
