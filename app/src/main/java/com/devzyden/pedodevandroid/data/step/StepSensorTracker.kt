@@ -7,6 +7,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.SystemClock
 import com.devzyden.pedodevandroid.data.repository.StepRepository
+import com.devzyden.pedodevandroid.util.debug.StepDiagnosticLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -14,9 +15,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import java.time.LocalDate
 
 class StepSensorTracker(
     context: Context,
@@ -89,6 +90,19 @@ class StepSensorTracker(
         0
 
     @Volatile
+    private var lastRecoveredUnvalidatedDelta =
+        0
+
+    private var firstReadingPending =
+        true
+
+    private var sensorCallbackCount =
+        0L
+
+    private var lastSensorLogElapsedMs =
+        0L
+
+    @Volatile
     private var lastStatus =
         "Step tracking not started"
 
@@ -121,6 +135,10 @@ class StepSensorTracker(
             registered =
                 false
 
+            logSensor(
+                "sensorRegistered=false reason=unavailable",
+            )
+
             lastStatus =
                 "Step counter sensor unavailable"
 
@@ -139,6 +157,18 @@ class StepSensorTracker(
 
         clearPending()
 
+        firstReadingPending =
+            true
+
+        sensorCallbackCount =
+            0L
+
+        lastSensorLogElapsedMs =
+            0L
+
+        lastRecoveredUnvalidatedDelta =
+            0
+
         started =
             true
 
@@ -149,6 +179,11 @@ class StepSensorTracker(
                 SensorManager.SENSOR_DELAY_UI,
                 0,
             )
+
+        logSensor(
+            "sensorRegistered=$registered " +
+                    "sensorType=TYPE_STEP_COUNTER",
+        )
 
         if (!registered) {
 
@@ -219,6 +254,10 @@ class StepSensorTracker(
         registered =
             false
 
+        logSensor(
+            "sensorUnregistered=true sensorType=TYPE_STEP_COUNTER",
+        )
+
         clearPending()
 
         lastStatus =
@@ -280,6 +319,10 @@ class StepSensorTracker(
         val currentCounter =
             event.values[0]
 
+        logSensorCallback(
+            currentCounter,
+        )
+
         trackerScope.launch {
 
             eventMutex.withLock {
@@ -299,184 +342,403 @@ class StepSensorTracker(
         currentCounter: Float,
     ) {
 
-        val previousCounter =
+        val state =
             counterStateStore
-                .getLastCounterValue()
+                .getState()
+
+        val previousCounter =
+            state.lastCounterValue
+
+        val currentDate =
+            LocalDate
+                .now()
+                .toString()
+
+        val observedAtEpochMs =
+            System.currentTimeMillis()
+
+        val observedElapsedRealtimeMs =
+            SystemClock.elapsedRealtime()
+
+        val isFirstReadingAfterStart =
+            firstReadingPending
+
+        firstReadingPending =
+            false
 
         lastRawCounter =
             currentCounter
 
-        if (previousCounter == null) {
+        val decision =
+            StepRecoveryPolicy.evaluate(
+                state = state,
+                currentCounter = currentCounter,
+                currentDate = currentDate,
+                currentElapsedRealtimeMs =
+                    observedElapsedRealtimeMs,
+                maximumDelta =
+                    if (isFirstReadingAfterStart) {
+                        MAX_RECOVERABLE_DELTA
+                    } else {
+                        MAX_SAFE_DELTA
+                    },
+            )
+
+        suspend fun recordObservation() {
 
             counterStateStore
-                .setLastCounterValue(
-                    currentCounter,
+                .recordObservation(
+                    value = currentCounter,
+                    date = currentDate,
+                    observedAtEpochMs =
+                        observedAtEpochMs,
+                    observedElapsedRealtimeMs =
+                        observedElapsedRealtimeMs,
                 )
-
-            clearPending()
-
-            lastStatus =
-                "Waiting for movement"
-
-            listener.onStatusChanged(
-                lastStatus,
-            )
-
-            notifyDebug(
-                rawCounter =
-                    currentCounter,
-
-                previousCounter =
-                    null,
-
-                delta =
-                    0,
-
-                reason =
-                    "BASELINE_CREATED",
-
-                movement =
-                    movementContext(),
-            )
-
-            return
         }
 
-        if (
-            currentCounter <
-            previousCounter
-        ) {
+        when (decision) {
 
-            /*
-             * Device reboot / hardware counter reset.
-             */
-            counterStateStore
-                .setLastCounterValue(
-                    currentCounter,
+            StepRecoveryDecision.BaselineRequired -> {
+
+                recordObservation()
+
+                clearPending()
+
+                lastStatus =
+                    "Waiting for movement"
+
+                listener.onStatusChanged(
+                    lastStatus,
                 )
 
-            clearPending()
+                notifyDebug(
+                    rawCounter =
+                        currentCounter,
 
-            lastAcceptedDelta =
-                0
+                    previousCounter =
+                        null,
 
-            lastIgnoredDelta =
-                0
+                    delta =
+                        0,
 
-            lastStatus =
-                "Step counter baseline reset"
+                    reason =
+                        "BASELINE_CREATED",
 
-            listener.onStatusChanged(
-                lastStatus,
-            )
+                    movement =
+                        movementContext(),
+                )
 
-            notifyDebug(
-                rawCounter =
-                    currentCounter,
-
-                previousCounter =
-                    previousCounter,
-
-                delta =
-                    0,
-
-                reason =
-                    "COUNTER_RESET",
-
-                movement =
-                    movementContext(),
-            )
-
-            return
-        }
-
-        val rawDelta =
-            (
-                    currentCounter -
-                            previousCounter
+                if (isFirstReadingAfterStart) {
+                    logRecovery(
+                        previousCounter = null,
+                        currentCounter = currentCounter,
+                        rawDelta = 0,
+                        storedToday =
+                            repository.getTodaySteps(),
+                        recoveredDelta = 0,
+                        reason = "BASELINE_CREATED",
+                        sameDay = false,
+                        possibleSensorReset = false,
                     )
-                .roundToInt()
-                .coerceAtLeast(0)
+                }
 
-        if (rawDelta == 0) {
+                return
+            }
 
-            notifyDebug(
-                rawCounter =
-                    currentCounter,
+            StepRecoveryDecision.SensorReset -> {
 
-                previousCounter =
-                    previousCounter,
+                recordObservation()
 
-                delta =
-                    0,
+                clearPending()
 
-                reason =
-                    "NO_DELTA",
+                lastAcceptedDelta =
+                    0
 
-                movement =
-                    movementContext(),
-            )
+                lastIgnoredDelta =
+                    0
 
-            return
+                lastStatus =
+                    "Step counter baseline reset"
+
+                listener.onStatusChanged(
+                    lastStatus,
+                )
+
+                notifyDebug(
+                    rawCounter =
+                        currentCounter,
+
+                    previousCounter =
+                        previousCounter,
+
+                    delta =
+                        0,
+
+                    reason =
+                        "COUNTER_RESET",
+
+                    movement =
+                        movementContext(),
+                )
+
+                if (isFirstReadingAfterStart) {
+                    val storedToday =
+                        repository.getTodaySteps()
+
+                    logRecovery(
+                        previousCounter = previousCounter,
+                        currentCounter = currentCounter,
+                        rawDelta = 0,
+                        storedToday = storedToday,
+                        recoveredDelta = 0,
+                        reason = "COUNTER_RESET",
+                        sameDay =
+                            state.lastObservedDate ==
+                                    currentDate,
+                        possibleSensorReset = true,
+                    )
+                }
+
+                return
+            }
+
+            StepRecoveryDecision.NoDelta -> {
+
+                recordObservation()
+
+                notifyDebug(
+                    rawCounter =
+                        currentCounter,
+
+                    previousCounter =
+                        previousCounter,
+
+                    delta =
+                        0,
+
+                    reason =
+                        "NO_DELTA",
+
+                    movement =
+                        movementContext(),
+                )
+
+                if (isFirstReadingAfterStart) {
+                    val storedToday =
+                        repository.getTodaySteps()
+
+                    logRecovery(
+                        previousCounter = previousCounter,
+                        currentCounter = currentCounter,
+                        rawDelta = 0,
+                        storedToday = storedToday,
+                        recoveredDelta = 0,
+                        reason = "NO_DELTA",
+                        sameDay =
+                            state.lastObservedDate ==
+                                    currentDate,
+                        possibleSensorReset = false,
+                    )
+                }
+
+                return
+            }
+
+            is StepRecoveryDecision.ExcessiveDelta -> {
+
+                recordObservation()
+
+                val ignored =
+                    decision.rawDelta +
+                            pendingSteps
+
+                clearPending()
+
+                lastIgnoredDelta =
+                    ignored
+
+                lastAcceptedDelta =
+                    0
+
+                lastStatus =
+                    "Large sensor jump ignored"
+
+                listener.onStatusChanged(
+                    lastStatus,
+                )
+
+                val reason =
+                    if (isFirstReadingAfterStart) {
+                        "RECOVERY_DELTA_TOO_LARGE"
+                    } else {
+                        "LARGE_DELTA_IGNORED"
+                    }
+
+                notifyDebug(
+                    rawCounter = currentCounter,
+                    previousCounter = previousCounter,
+                    delta = decision.rawDelta,
+                    reason = reason,
+                    movement = movementContext(),
+                )
+
+                if (isFirstReadingAfterStart) {
+                    val storedToday =
+                        repository.getTodaySteps()
+
+                    logRecovery(
+                        previousCounter = previousCounter,
+                        currentCounter = currentCounter,
+                        rawDelta = decision.rawDelta,
+                        storedToday = storedToday,
+                        recoveredDelta = 0,
+                        reason = reason,
+                        sameDay =
+                            state.lastObservedDate ==
+                                    currentDate,
+                        possibleSensorReset = false,
+                    )
+                }
+
+                return
+            }
+
+            is StepRecoveryDecision.CrossDayOrUnknown -> {
+
+                recordObservation()
+
+                clearPending()
+
+                lastAcceptedDelta =
+                    0
+
+                lastIgnoredDelta =
+                    decision.rawDelta
+
+                lastStatus =
+                    "Cross-day steps not attributed"
+
+                listener.onStatusChanged(
+                    lastStatus,
+                )
+
+                val reason =
+                    if (state.lastObservedDate == null) {
+                        "RECOVERY_DATE_UNKNOWN"
+                    } else {
+                        "RECOVERY_CROSS_DAY_UNATTRIBUTED"
+                    }
+
+                notifyDebug(
+                    rawCounter = currentCounter,
+                    previousCounter = previousCounter,
+                    delta = decision.rawDelta,
+                    reason = reason,
+                    movement = movementContext(),
+                )
+
+                val storedToday =
+                    repository.getTodaySteps()
+
+                logRecovery(
+                    previousCounter = previousCounter,
+                    currentCounter = currentCounter,
+                    rawDelta = decision.rawDelta,
+                    storedToday = storedToday,
+                    recoveredDelta = 0,
+                    reason = reason,
+                    sameDay = false,
+                    possibleSensorReset = false,
+                )
+
+                return
+            }
+
+            is StepRecoveryDecision.SameDayDelta -> {
+
+                val knownPreviousCounter =
+                    previousCounter
+                        ?: currentCounter
+
+                if (isFirstReadingAfterStart) {
+
+                    counterStateStore
+                        .recordRecoveredDelta(
+                            value = currentCounter,
+                            date = currentDate,
+                            observedAtEpochMs =
+                                observedAtEpochMs,
+                            observedElapsedRealtimeMs =
+                                observedElapsedRealtimeMs,
+                            recoveredDelta =
+                                decision.rawDelta,
+                        )
+
+                    clearPending()
+
+                    lastAcceptedDelta =
+                        0
+
+                    lastIgnoredDelta =
+                        0
+
+                    lastRecoveredUnvalidatedDelta =
+                        decision.rawDelta
+
+                    lastStatus =
+                        "Recovered ${decision.rawDelta} unvalidated steps"
+
+                    listener.onStatusChanged(
+                        lastStatus,
+                    )
+
+                    val storedToday =
+                        repository.getTodaySteps()
+
+                    notifyDebug(
+                        rawCounter = currentCounter,
+                        previousCounter = knownPreviousCounter,
+                        delta = decision.rawDelta,
+                        reason = "RECOVERY_SAME_DAY_UNVALIDATED",
+                        movement = movementContext(),
+                    )
+
+                    logRecovery(
+                        previousCounter = knownPreviousCounter,
+                        currentCounter = currentCounter,
+                        rawDelta = decision.rawDelta,
+                        storedToday = storedToday,
+                        recoveredDelta = decision.rawDelta,
+                        reason = "RECOVERY_SAME_DAY_UNVALIDATED",
+                        sameDay = true,
+                        possibleSensorReset = false,
+                    )
+
+                    return
+                }
+
+                /*
+                 * Always consume the hardware raw counter before
+                 * ACCEPT / HOLD / REJECT so rejected movement cannot
+                 * leak into a later walking delta.
+                 */
+                recordObservation()
+
+                processValidatedRealtimeDelta(
+                    rawDelta = decision.rawDelta,
+                    currentCounter = currentCounter,
+                    previousCounter = knownPreviousCounter,
+                )
+            }
         }
+    }
 
-        /*
-         * CRITICAL:
-         *
-         * Always consume / advance the hardware raw counter BEFORE
-         * deciding ACCEPT / HOLD / REJECT.
-         *
-         * Therefore rejected vehicle steps cannot leak into a
-         * future walking delta.
-         */
-        counterStateStore
-            .setLastCounterValue(
-                currentCounter,
-            )
-
-        if (
-            rawDelta >
-            MAX_SAFE_DELTA
-        ) {
-
-            val ignored =
-                rawDelta +
-                        pendingSteps
-
-            clearPending()
-
-            lastIgnoredDelta =
-                ignored
-
-            lastAcceptedDelta =
-                0
-
-            lastStatus =
-                "Large sensor jump ignored"
-
-            listener.onStatusChanged(
-                lastStatus,
-            )
-
-            notifyDebug(
-                rawCounter =
-                    currentCounter,
-
-                previousCounter =
-                    previousCounter,
-
-                delta =
-                    rawDelta,
-
-                reason =
-                    "LARGE_DELTA_IGNORED",
-
-                movement =
-                    movementContext(),
-            )
-
-            return
-        }
+    private suspend fun processValidatedRealtimeDelta(
+        rawDelta: Int,
+        currentCounter: Float,
+        previousCounter: Float,
+    ) {
 
         val movement =
             movementContext()
@@ -534,6 +796,79 @@ class StepSensorTracker(
                 )
             }
         }
+    }
+
+    private fun logRecovery(
+        previousCounter: Float?,
+        currentCounter: Float,
+        rawDelta: Int,
+        storedToday: Int,
+        recoveredDelta: Int,
+        reason: String,
+        sameDay: Boolean,
+        possibleSensorReset: Boolean,
+    ) {
+
+        StepDiagnosticLog.d(
+            context = appContext,
+            tag = STEP_RECOVERY_TAG,
+            message = "trackingEnabled=true " +
+                    "previousRaw=${previousCounter ?: "-"} " +
+                    "currentRaw=$currentCounter " +
+                    "delta=$rawDelta " +
+                    "storedToday=$storedToday " +
+                    "recoveredDelta=$recoveredDelta " +
+                    "acceptedAfterRecovery=$storedToday " +
+                    "decision=$reason " +
+                    "sameDay=$sameDay " +
+                    "possibleSensorReset=$possibleSensorReset",
+        )
+    }
+
+    private fun logSensorCallback(
+        currentCounter: Float,
+    ) {
+        sensorCallbackCount +=
+            1L
+
+        val nowElapsedMs =
+            SystemClock.elapsedRealtime()
+
+        val callbackKind =
+            if (sensorCallbackCount == 1L) {
+                "first"
+            } else {
+                "subsequent"
+            }
+
+        val shouldLog =
+            sensorCallbackCount <= 2L ||
+                    nowElapsedMs - lastSensorLogElapsedMs >=
+                    SENSOR_LOG_INTERVAL_MS
+
+        if (!shouldLog) {
+            return
+        }
+
+        lastSensorLogElapsedMs =
+            nowElapsedMs
+
+        logSensor(
+            "callback=$callbackKind " +
+                    "callbackCount=$sensorCallbackCount " +
+                    "rawTypeStepCounter=$currentCounter " +
+                    "registered=$registered",
+        )
+    }
+
+    private fun logSensor(
+        message: String,
+    ) {
+        StepDiagnosticLog.d(
+            context = appContext,
+            tag = STEP_SENSOR_TAG,
+            message = message,
+        )
     }
 
     private fun rejectVehicleDelta(
@@ -1171,6 +1506,9 @@ class StepSensorTracker(
 
                 appendLine("Delta: $delta")
                 appendLine("Accepted delta: $lastAcceptedDelta")
+                appendLine(
+                    "Recovered unvalidated delta: $lastRecoveredUnvalidatedDelta",
+                )
                 appendLine("Ignored delta: $lastIgnoredDelta")
                 appendLine("Pending: $pendingSteps")
                 appendLine("Reason: $reason")
@@ -1197,6 +1535,23 @@ class StepSensorTracker(
     }
 
     companion object {
+
+        private const val STEP_SENSOR_TAG =
+            "STEP_SENSOR"
+
+        private const val STEP_RECOVERY_TAG =
+            "STEP_RECOVERY"
+
+        private const val SENSOR_LOG_INTERVAL_MS =
+            30_000L
+
+        /*
+         * Recovery is an audit/display value only, never validated
+         * progress. Keep the window intentionally bounded so a stale
+         * or corrupt baseline cannot produce a surprising UI total.
+         */
+        private const val MAX_RECOVERABLE_DELTA =
+            5_000
 
         /*
          * Existing large-jump guard.

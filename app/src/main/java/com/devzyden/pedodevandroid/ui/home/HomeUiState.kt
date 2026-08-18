@@ -4,6 +4,8 @@ data class HomeUiState(
 
     val steps: Int = 0,
 
+    val recoveredUnvalidatedSteps: Int = 0,
+
     val dailyGoal: Int = 8_000,
 
     val isTracking: Boolean = false,
@@ -17,6 +19,15 @@ data class HomeUiState(
 
     val errorMessage: String? = null,
 ) {
+
+    val displayedSteps: Int
+        get() =
+            (steps.toLong() +
+                    recoveredUnvalidatedSteps)
+                .coerceAtMost(
+                    Int.MAX_VALUE.toLong(),
+                )
+                .toInt()
 
     val remainingSteps: Int
         get() =
