@@ -33,17 +33,16 @@ class MainActivity : AppCompatActivity() {
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) { result ->
+    ) {
 
-        val activityGranted = isActivityRecognitionGrantedFromResult(
-            result,
-        )
-
-        val notificationGranted = isNotificationGrantedFromResult(
-            result,
-        )
-
-        if (activityGranted && notificationGranted) {
+        /*
+         * ACTIVITY_RECOGNITION is required for TYPE_STEP_COUNTER.
+         *
+         * POST_NOTIFICATIONS is optional for tracking itself.
+         * A user denying notifications must never disable
+         * background step tracking.
+         */
+        if (hasActivityRecognitionPermission()) {
 
             startStepTracking()
 
@@ -151,7 +150,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        if (!hasRequiredPermissions()) {
+        if (!hasActivityRecognitionPermission()) {
 
             trackingPreference.trackingEnabled = false
 
@@ -169,7 +168,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun requestRequiredPermissionsThenStart() {
 
-        if (hasRequiredPermissions()) {
+        val permissions =
+            requiredPermissions()
+
+        if (permissions.isEmpty()) {
 
             startStepTracking()
 
@@ -177,10 +179,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         permissionLauncher.launch(
-            requiredPermissions().toTypedArray(),
+            permissions.toTypedArray(),
         )
     }
-
     private fun startStepTracking() {
 
         trackingPreference.trackingEnabled = true
@@ -485,23 +486,32 @@ class MainActivity : AppCompatActivity() {
         binding.btnStartTracking.isEnabled = state.sensorSupported
     }
 
-    private fun hasRequiredPermissions(): Boolean {
+/*    private fun hasRequiredPermissions(): Boolean {
 
         return hasActivityRecognitionPermission() && hasNotificationPermission()
-    }
+    }*/
 
     private fun requiredPermissions(): List<String> {
 
-        val permissions = mutableListOf<String>()
+        val permissions =
+            mutableListOf<String>()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            !hasActivityRecognitionPermission()
+        ) {
 
-            permissions += Manifest.permission.ACTIVITY_RECOGNITION
+            permissions +=
+                Manifest.permission.ACTIVITY_RECOGNITION
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !hasNotificationPermission()
+        ) {
 
-            permissions += Manifest.permission.POST_NOTIFICATIONS
+            permissions +=
+                Manifest.permission.POST_NOTIFICATIONS
         }
 
         return permissions

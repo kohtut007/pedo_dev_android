@@ -48,12 +48,9 @@ class StepRepository(
             .map {
 
                 /*
-                 * Do not trust the date captured when this long-lived
-                 * Flow was first created.
-                 *
-                 * A foreground service can survive across midnight.
-                 * Re-read the actual current day's persisted count on
-                 * every Room invalidation.
+                 * This Flow can live across midnight inside the
+                 * ForegroundService. Always resolve the actual
+                 * current date when Room invalidates the query.
                  */
                 dailyStepDao
                     .getStepCount(

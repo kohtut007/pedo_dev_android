@@ -37,6 +37,7 @@
             android:name=".data.service.StepTrackingForegroundService"
             android:exported="false"
             android:foregroundServiceType="health"
+            android:process=":step_tracking"
             android:stopWithTask="false" />
 
         <activity
