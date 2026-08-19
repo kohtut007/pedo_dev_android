@@ -203,19 +203,32 @@ class VehicleActivityFilter(
 
         transitionPendingIntent?.let { callback ->
 
-            runCatching {
+            try {
 
                 ActivityRecognition
                     .getClient(appContext)
                     .removeActivityTransitionUpdates(
                         callback,
                     )
-            }.onFailure {
+
+            } catch (
+                securityException: SecurityException
+            ) {
+
+                Log.w(
+                    TAG,
+                    "Activity Recognition permission unavailable while removing transition updates.",
+                    securityException,
+                )
+
+            } catch (
+                exception: Exception
+            ) {
 
                 Log.w(
                     TAG,
                     "Unable to remove transition updates.",
-                    it,
+                    exception,
                 )
             }
 
@@ -224,19 +237,32 @@ class VehicleActivityFilter(
 
         samplingPendingIntent?.let { callback ->
 
-            runCatching {
+            try {
 
                 ActivityRecognition
                     .getClient(appContext)
                     .removeActivityUpdates(
                         callback,
                     )
-            }.onFailure {
+
+            } catch (
+                securityException: SecurityException
+            ) {
+
+                Log.w(
+                    TAG,
+                    "Activity Recognition permission unavailable while removing sampling updates.",
+                    securityException,
+                )
+
+            } catch (
+                exception: Exception
+            ) {
 
                 Log.w(
                     TAG,
                     "Unable to remove sampling updates.",
-                    it,
+                    exception,
                 )
             }
 
@@ -388,15 +414,26 @@ class VehicleActivityFilter(
 
             if (unresolvedVehicleRisk) {
 
+                /*
+                 * Negative-only vehicle filtering.
+                 *
+                 * TYPE_STEP_COUNTER remains the sole positive step source.
+                 *
+                 * Activity Recognition may reject steps only when vehicle or
+                 * bicycle movement has already been confirmed by the checks above.
+                 *
+                 * Unknown, warming-up, delayed, or inconclusive Activity Recognition
+                 * must never block genuine hardware step-counter deltas.
+                 */
                 return StepMovementContext(
                     decision =
-                        StepMovementDecision.HOLD,
+                        StepMovementDecision.ACCEPT,
 
                     reason =
-                        "VEHICLE_EVIDENCE_PENDING",
+                        "NO_CONFIRMED_VEHICLE_EVIDENCE",
 
                     vehicleRisk =
-                        true,
+                        false,
 
                     lastVehicleEvidenceElapsedMs =
                         lastVehicleEvidenceElapsedMs,
@@ -520,25 +557,12 @@ class VehicleActivityFilter(
                 )
             }
 
-        if (
-            Build.VERSION.SDK_INT >=
-            Build.VERSION_CODES.TIRAMISU
-        ) {
-
-            appContext.registerReceiver(
-                activityReceiver,
-                filter,
-                Context.RECEIVER_NOT_EXPORTED,
-            )
-
-        } else {
-
-            @Suppress("DEPRECATION")
-            appContext.registerReceiver(
-                activityReceiver,
-                filter,
-            )
-        }
+        ContextCompat.registerReceiver(
+            appContext,
+            activityReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
 
         receiver =
             activityReceiver

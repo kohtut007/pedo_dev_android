@@ -1,0 +1,4113 @@
+PedoAndroidDev Step Debug Bundle
+Generated: Wed Aug 19 11:22:18 MST 2026
+
+================ GIT =================
+On branch fix/background-step-sync
+Untracked files:
+  (use "git add <file>..." to include in what will be committed)
+	collect_step_debug.sh
+	step_debug_bundle.txt
+
+nothing added to commit but untracked files present (use "git add" to track)
+fix/background-step-sync
+66f34f8 Improve vehicle movement filtering for step tracking
+4253947 vechile still fixing
+a8ca54d feat: add Xiaomi background tracking setup guidance
+8964789 fix: stabilize stepsy-style step tracking on Xiaomi
+6a0fc52 checkpoint: save current pedometer implementation
+
+================ IMPORTANT GREP =================
+app/src/main/java/com/devzyden/pedodevandroid/data/activity/VehicleActivityFilter.kt:29: * TYPE_STEP_COUNTER remains the ONLY source of step counts.
+app/src/main/java/com/devzyden/pedodevandroid/data/preference/TrackingPreference.kt:16:    var trackingEnabled: Boolean
+app/src/main/java/com/devzyden/pedodevandroid/data/repository/StepRepository.kt:37:                Sensor.TYPE_STEP_COUNTER,
+app/src/main/java/com/devzyden/pedodevandroid/data/service/StepTrackingForegroundService.kt:5:import android.app.NotificationManager
+app/src/main/java/com/devzyden/pedodevandroid/data/service/StepTrackingForegroundService.kt:148:                .trackingEnabled
+app/src/main/java/com/devzyden/pedodevandroid/data/service/StepTrackingForegroundService.kt:186:        return START_STICKY
+app/src/main/java/com/devzyden/pedodevandroid/data/service/StepTrackingForegroundService.kt:189:    override fun onDestroy() {
+app/src/main/java/com/devzyden/pedodevandroid/data/service/StepTrackingForegroundService.kt:193:         * trackingPreference.trackingEnabled.
+app/src/main/java/com/devzyden/pedodevandroid/data/service/StepTrackingForegroundService.kt:203:        super.onDestroy()
+app/src/main/java/com/devzyden/pedodevandroid/data/service/StepTrackingForegroundService.kt:285:            startForeground(
+app/src/main/java/com/devzyden/pedodevandroid/data/service/StepTrackingForegroundService.kt:294:            startForeground(
+app/src/main/java/com/devzyden/pedodevandroid/data/service/StepTrackingForegroundService.kt:306:            ) as NotificationManager
+app/src/main/java/com/devzyden/pedodevandroid/data/service/StepTrackingForegroundService.kt:308:        manager.notify(
+app/src/main/java/com/devzyden/pedodevandroid/data/service/StepTrackingForegroundService.kt:417:                .trackingEnabled =
+app/src/main/java/com/devzyden/pedodevandroid/data/service/StepTrackingForegroundService.kt:492:                NotificationManager
+app/src/main/java/com/devzyden/pedodevandroid/data/service/StepTrackingForegroundService.kt:507:            ) as NotificationManager
+app/src/main/java/com/devzyden/pedodevandroid/data/service/StepTrackingForegroundService.kt:548:                .startForegroundService(
+app/src/main/java/com/devzyden/pedodevandroid/data/step/StepSensorTracker.kt:59:            Sensor.TYPE_STEP_COUNTER,
+app/src/main/java/com/devzyden/pedodevandroid/data/step/StepSensorTracker.kt:146:            sensorManager.registerListener(
+app/src/main/java/com/devzyden/pedodevandroid/data/step/StepSensorTracker.kt:215:        sensorManager.unregisterListener(
+app/src/main/java/com/devzyden/pedodevandroid/data/step/StepSensorTracker.kt:269:            Sensor.TYPE_STEP_COUNTER
+app/src/main/java/com/devzyden/pedodevandroid/data/step/StepSensorTracker.kt:689:         * stops walking and therefore no new TYPE_STEP_COUNTER
+app/src/main/java/com/devzyden/pedodevandroid/ui/home/MainActivity.kt:96:            if (trackingPreference.trackingEnabled) {
+app/src/main/java/com/devzyden/pedodevandroid/ui/home/MainActivity.kt:150:        if (!trackingPreference.trackingEnabled) {
+app/src/main/java/com/devzyden/pedodevandroid/ui/home/MainActivity.kt:156:            trackingPreference.trackingEnabled = false
+app/src/main/java/com/devzyden/pedodevandroid/ui/home/MainActivity.kt:186:        trackingPreference.trackingEnabled = true
+app/src/main/java/com/devzyden/pedodevandroid/ui/home/MainActivity.kt:201:        trackingPreference.trackingEnabled = false
+app/src/main/java/com/devzyden/pedodevandroid/util/debug/SensorDiagnostics.kt:25:                Sensor.TYPE_STEP_COUNTER,
+app/src/main/java/com/devzyden/pedodevandroid/worker/StepRecoveryScheduler.kt:15:    private const val TAG_STEP_RECOVERY =
+app/src/main/java/com/devzyden/pedodevandroid/worker/StepRecoveryScheduler.kt:49:                .addTag(TAG_STEP_RECOVERY)
+app/src/main/java/com/devzyden/pedodevandroid/worker/StepRecoveryWorker.kt:39:            !preference.trackingEnabled
+app/src/main/java/com/devzyden/pedodevandroid/worker/StepRecoveryWorker.kt:71:                .startForegroundService(
+
+================ SOURCE FILES =================
+
+##################################################
+FILE: app/src/main/AndroidManifest.xml
+##################################################
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Android 10+ -->
+    <uses-permission
+        android:name="android.permission.ACTIVITY_RECOGNITION" />
+
+    <!-- Android 9 and below -->
+    <uses-permission
+        android:name="com.google.android.gms.permission.ACTIVITY_RECOGNITION"
+        android:maxSdkVersion="28" />
+
+    <!-- Android 13+ -->
+    <uses-permission
+        android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Foreground Service -->
+    <uses-permission
+        android:name="android.permission.FOREGROUND_SERVICE" />
+
+    <uses-permission
+        android:name="android.permission.FOREGROUND_SERVICE_HEALTH" />
+
+    <uses-feature
+        android:name="android.hardware.sensor.stepcounter"
+        android:required="false" />
+
+    <application
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.App">
+
+        <service
+            android:name=".data.service.StepTrackingForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="health"
+            android:stopWithTask="false" />
+
+        <activity
+            android:name=".ui.home.MainActivity"
+            android:exported="true">
+
+            <intent-filter>
+
+                <action
+                    android:name="android.intent.action.MAIN" />
+
+                <category
+                    android:name="android.intent.category.LAUNCHER" />
+
+            </intent-filter>
+
+        </activity>
+
+    </application>
+
+</manifest>
+
+##################################################
+FILE: app/src/main/java/com/devzyden/pedodevandroid/data/activity/VehicleActivityFilter.kt
+##################################################
+package com.devzyden.pedodevandroid.data.activity
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.SystemClock
+import android.util.Log
+import androidx.core.content.ContextCompat
+import com.devzyden.pedodevandroid.data.step.StepMovementContext
+import com.devzyden.pedodevandroid.data.step.StepMovementDecision
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
+import com.google.android.gms.location.ActivityRecognition
+import com.google.android.gms.location.ActivityRecognitionResult
+import com.google.android.gms.location.ActivityTransition
+import com.google.android.gms.location.ActivityTransitionRequest
+import com.google.android.gms.location.ActivityTransitionResult
+import com.google.android.gms.location.DetectedActivity
+
+/**
+ * Vehicle-only negative filter.
+ *
+ * TYPE_STEP_COUNTER remains the ONLY source of step counts.
+ *
+ * This class never creates steps.
+ *
+ * Strategy:
+ *
+ * 1. Activity Transition API
+ *    - Primary / sticky source for IN_VEHICLE and ON_BICYCLE.
+ *    - Vehicle state stays blocked until the corresponding EXIT.
+ *
+ * 2. Activity Sampling API
+ *    - Secondary evidence.
+ *    - Helps when tracking starts while the user is already inside a car.
+ *    - Helps detect vehicle state before a transition callback arrives.
+ *
+ * 3. WALKING / ON_FOOT never directly generates steps.
+ */
+class VehicleActivityFilter(
+    context: Context,
+) {
+
+    private val appContext =
+        context.applicationContext
+
+    private val stateLock =
+        Any()
+
+    private var receiver: BroadcastReceiver? =
+        null
+
+    private var transitionPendingIntent: PendingIntent? =
+        null
+
+    private var samplingPendingIntent: PendingIntent? =
+        null
+
+    private var started =
+        false
+
+    private var recognitionAvailable =
+        false
+
+    private var startedAtElapsedMs =
+        0L
+
+    /*
+     * Authoritative Transition API states.
+     */
+    private var transitionVehicleActive =
+        false
+
+    private var transitionBicycleActive =
+        false
+
+    /*
+     * Sampling API provisional vehicle state.
+     */
+    private var samplingVehicleBlocked =
+        false
+
+    private var consecutiveVehicleSamples =
+        0
+
+    private var consecutiveOnFootSamples =
+        0
+
+    private var lastVehicleCandidateAtElapsedMs =
+        0L
+
+    private var lastOnFootCandidateAtElapsedMs =
+        0L
+
+    /*
+     * Historical vehicle evidence.
+     *
+     * Do not reset this when leaving a vehicle.
+     * StepSensorTracker uses this timestamp to invalidate pending
+     * steps that overlapped vehicle evidence.
+     */
+    private var lastVehicleEvidenceElapsedMs =
+        0L
+
+    /*
+     * Current unresolved evidence.
+     *
+     * Unlike lastVehicleEvidenceElapsedMs this CAN be cleared
+     * after an authoritative EXIT or sufficiently strong
+     * pedestrian evidence.
+     */
+    private var unresolvedVehicleEvidenceElapsedMs =
+        0L
+
+    private var lastSamplingResultElapsedMs =
+        0L
+
+    @Volatile
+    var lastVehicleConfidence: Int =
+        0
+        private set
+
+    @Volatile
+    var lastOnFootConfidence: Int =
+        0
+        private set
+
+    private var transitionRequestResolved =
+        false
+
+    private var transitionRequestActive =
+        false
+
+    private var samplingRequestResolved =
+        false
+
+    private var samplingRequestActive =
+        false
+
+    /**
+     * Compatibility property for any existing debug/UI code.
+     */
+    val isVehicleMovement: Boolean
+        get() =
+            snapshot().decision ==
+                    StepMovementDecision.REJECT
+
+    fun start() {
+
+        synchronized(stateLock) {
+
+            if (started) {
+                return
+            }
+
+            if (!hasGooglePlayServices()) {
+
+                Log.w(
+                    TAG,
+                    "Google Play Services unavailable. Vehicle filtering disabled.",
+                )
+
+                resetRuntimeStateLocked()
+
+                return
+            }
+
+            if (!hasActivityPermission()) {
+
+                Log.w(
+                    TAG,
+                    "ACTIVITY_RECOGNITION permission missing. Vehicle filtering disabled.",
+                )
+
+                resetRuntimeStateLocked()
+
+                return
+            }
+
+            resetRecognitionStateLocked()
+
+            started = true
+            recognitionAvailable = true
+
+            startedAtElapsedMs =
+                SystemClock.elapsedRealtime()
+        }
+
+        registerReceiver()
+
+        requestTransitionUpdates()
+
+        requestSamplingUpdates()
+    }
+
+    fun stop() {
+
+        transitionPendingIntent?.let { callback ->
+
+            runCatching {
+
+                ActivityRecognition
+                    .getClient(appContext)
+                    .removeActivityTransitionUpdates(
+                        callback,
+                    )
+            }.onFailure {
+
+                Log.w(
+                    TAG,
+                    "Unable to remove transition updates.",
+                    it,
+                )
+            }
+
+            callback.cancel()
+        }
+
+        samplingPendingIntent?.let { callback ->
+
+            runCatching {
+
+                ActivityRecognition
+                    .getClient(appContext)
+                    .removeActivityUpdates(
+                        callback,
+                    )
+            }.onFailure {
+
+                Log.w(
+                    TAG,
+                    "Unable to remove sampling updates.",
+                    it,
+                )
+            }
+
+            callback.cancel()
+        }
+
+        transitionPendingIntent =
+            null
+
+        samplingPendingIntent =
+            null
+
+        receiver?.let { registeredReceiver ->
+
+            runCatching {
+
+                appContext.unregisterReceiver(
+                    registeredReceiver,
+                )
+            }
+        }
+
+        receiver =
+            null
+
+        synchronized(stateLock) {
+
+            resetRuntimeStateLocked()
+        }
+    }
+
+    /**
+     * Snapshot consumed by StepSensorTracker.
+     */
+    fun snapshot(): StepMovementContext {
+
+        synchronized(stateLock) {
+
+            val now =
+                SystemClock.elapsedRealtime()
+
+            if (
+                !started ||
+                !recognitionAvailable
+            ) {
+
+                return StepMovementContext(
+                    decision =
+                        StepMovementDecision.ACCEPT,
+
+                    reason =
+                        "ACTIVITY_RECOGNITION_UNAVAILABLE",
+
+                    vehicleRisk =
+                        false,
+
+                    lastVehicleEvidenceElapsedMs =
+                        lastVehicleEvidenceElapsedMs,
+
+                    debugSummary =
+                        buildDebugSummaryLocked(),
+                )
+            }
+
+            val transitionBlocked =
+                transitionVehicleActive ||
+                        transitionBicycleActive
+
+            if (transitionBlocked) {
+
+                return StepMovementContext(
+                    decision =
+                        StepMovementDecision.REJECT,
+
+                    reason =
+                        if (transitionVehicleActive) {
+                            "TRANSITION_IN_VEHICLE"
+                        } else {
+                            "TRANSITION_ON_BICYCLE"
+                        },
+
+                    vehicleRisk =
+                        true,
+
+                    lastVehicleEvidenceElapsedMs =
+                        lastVehicleEvidenceElapsedMs,
+
+                    debugSummary =
+                        buildDebugSummaryLocked(),
+                )
+            }
+
+            /*
+             * Sampling-only block should not remain forever if
+             * Google Play Services stops delivering classifications.
+             *
+             * An active Transition block above never expires here.
+             */
+            if (
+                samplingVehicleBlocked &&
+                lastVehicleEvidenceElapsedMs > 0L &&
+                now - lastVehicleEvidenceElapsedMs >
+                SAMPLING_BLOCK_STALE_MS
+            ) {
+
+                Log.w(
+                    TAG,
+                    "Sampling-only vehicle block became stale; clearing provisional block.",
+                )
+
+                samplingVehicleBlocked =
+                    false
+
+                consecutiveVehicleSamples =
+                    0
+
+                consecutiveOnFootSamples =
+                    0
+
+                unresolvedVehicleEvidenceElapsedMs =
+                    0L
+            }
+
+            if (samplingVehicleBlocked) {
+
+                return StepMovementContext(
+                    decision =
+                        StepMovementDecision.REJECT,
+
+                    reason =
+                        "SAMPLING_VEHICLE_CONFIRMED",
+
+                    vehicleRisk =
+                        true,
+
+                    lastVehicleEvidenceElapsedMs =
+                        lastVehicleEvidenceElapsedMs,
+
+                    debugSummary =
+                        buildDebugSummaryLocked(),
+                )
+            }
+
+            val unresolvedVehicleRisk =
+                unresolvedVehicleEvidenceElapsedMs > 0L &&
+                        now -
+                        unresolvedVehicleEvidenceElapsedMs <=
+                        UNCERTAIN_VEHICLE_HOLD_MS
+
+            if (unresolvedVehicleRisk) {
+
+                return StepMovementContext(
+                    decision =
+                        StepMovementDecision.HOLD,
+
+                    reason =
+                        "VEHICLE_EVIDENCE_PENDING",
+
+                    vehicleRisk =
+                        true,
+
+                    lastVehicleEvidenceElapsedMs =
+                        lastVehicleEvidenceElapsedMs,
+
+                    debugSummary =
+                        buildDebugSummaryLocked(),
+                )
+            }
+
+            val samplingFresh =
+                lastSamplingResultElapsedMs > 0L &&
+                        now -
+                        lastSamplingResultElapsedMs <=
+                        SAMPLING_RESULT_FRESH_MS
+
+            val strongPedestrian =
+                samplingFresh &&
+                        lastOnFootConfidence >=
+                        STRONG_ON_FOOT_CONFIDENCE &&
+                        lastVehicleConfidence <
+                        MODERATE_VEHICLE_CONFIDENCE
+
+            /*
+             * Give Activity Recognition a short warm-up after
+             * foreground tracking begins.
+             *
+             * If strong pedestrian evidence already arrived,
+             * there is no reason to delay genuine walking.
+             */
+            val stillWarmingUp =
+                now -
+                        startedAtElapsedMs <
+                        INITIAL_CLASSIFICATION_WARMUP_MS
+
+            if (
+                stillWarmingUp &&
+                !strongPedestrian
+            ) {
+
+                return StepMovementContext(
+                    decision =
+                        StepMovementDecision.HOLD,
+
+                    reason =
+                        "ACTIVITY_RECOGNITION_WARMUP",
+
+                    vehicleRisk =
+                        false,
+
+                    lastVehicleEvidenceElapsedMs =
+                        lastVehicleEvidenceElapsedMs,
+
+                    debugSummary =
+                        buildDebugSummaryLocked(),
+                )
+            }
+
+            return StepMovementContext(
+                decision =
+                    StepMovementDecision.ACCEPT,
+
+                reason =
+                    if (strongPedestrian) {
+                        "PEDESTRIAN_EVIDENCE"
+                    } else {
+                        "NO_VEHICLE_EVIDENCE"
+                    },
+
+                vehicleRisk =
+                    false,
+
+                lastVehicleEvidenceElapsedMs =
+                    lastVehicleEvidenceElapsedMs,
+
+                debugSummary =
+                    buildDebugSummaryLocked(),
+            )
+        }
+    }
+
+    private fun registerReceiver() {
+
+        if (receiver != null) {
+            return
+        }
+
+        val activityReceiver =
+            object : BroadcastReceiver() {
+
+                override fun onReceive(
+                    context: Context,
+                    intent: Intent,
+                ) {
+
+                    when (intent.action) {
+
+                        ACTION_TRANSITION_UPDATE -> {
+                            processTransitionIntent(
+                                intent,
+                            )
+                        }
+
+                        ACTION_SAMPLING_UPDATE -> {
+                            processSamplingIntent(
+                                intent,
+                            )
+                        }
+                    }
+                }
+            }
+
+        val filter =
+            IntentFilter().apply {
+
+                addAction(
+                    ACTION_TRANSITION_UPDATE,
+                )
+
+                addAction(
+                    ACTION_SAMPLING_UPDATE,
+                )
+            }
+
+        if (
+            Build.VERSION.SDK_INT >=
+            Build.VERSION_CODES.TIRAMISU
+        ) {
+
+            appContext.registerReceiver(
+                activityReceiver,
+                filter,
+                Context.RECEIVER_NOT_EXPORTED,
+            )
+
+        } else {
+
+            @Suppress("DEPRECATION")
+            appContext.registerReceiver(
+                activityReceiver,
+                filter,
+            )
+        }
+
+        receiver =
+            activityReceiver
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun requestTransitionUpdates() {
+
+        val callback =
+            createPendingIntent(
+                action =
+                    ACTION_TRANSITION_UPDATE,
+
+                requestCode =
+                    REQUEST_TRANSITION,
+            )
+
+        transitionPendingIntent =
+            callback
+
+        val request =
+            ActivityTransitionRequest(
+                listOf(
+                    transition(
+                        DetectedActivity.IN_VEHICLE,
+                        ActivityTransition.ACTIVITY_TRANSITION_ENTER,
+                    ),
+                    transition(
+                        DetectedActivity.IN_VEHICLE,
+                        ActivityTransition.ACTIVITY_TRANSITION_EXIT,
+                    ),
+                    transition(
+                        DetectedActivity.ON_BICYCLE,
+                        ActivityTransition.ACTIVITY_TRANSITION_ENTER,
+                    ),
+                    transition(
+                        DetectedActivity.ON_BICYCLE,
+                        ActivityTransition.ACTIVITY_TRANSITION_EXIT,
+                    ),
+                ),
+            )
+
+        ActivityRecognition
+            .getClient(appContext)
+            .requestActivityTransitionUpdates(
+                request,
+                callback,
+            )
+            .addOnSuccessListener {
+
+                synchronized(stateLock) {
+
+                    transitionRequestResolved =
+                        true
+
+                    transitionRequestActive =
+                        true
+
+                    updateRecognitionAvailabilityLocked()
+                }
+
+                Log.i(
+                    TAG,
+                    "Activity Transition vehicle filter active.",
+                )
+            }
+            .addOnFailureListener { error ->
+
+                synchronized(stateLock) {
+
+                    transitionRequestResolved =
+                        true
+
+                    transitionRequestActive =
+                        false
+
+                    updateRecognitionAvailabilityLocked()
+                }
+
+                Log.w(
+                    TAG,
+                    "Activity Transition registration failed.",
+                    error,
+                )
+            }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun requestSamplingUpdates() {
+
+        val callback =
+            createPendingIntent(
+                action =
+                    ACTION_SAMPLING_UPDATE,
+
+                requestCode =
+                    REQUEST_SAMPLING,
+            )
+
+        samplingPendingIntent =
+            callback
+
+        ActivityRecognition
+            .getClient(appContext)
+            .requestActivityUpdates(
+                SAMPLING_INTERVAL_MS,
+                callback,
+            )
+            .addOnSuccessListener {
+
+                synchronized(stateLock) {
+
+                    samplingRequestResolved =
+                        true
+
+                    samplingRequestActive =
+                        true
+
+                    updateRecognitionAvailabilityLocked()
+                }
+
+                Log.i(
+                    TAG,
+                    "Activity Sampling vehicle filter active.",
+                )
+            }
+            .addOnFailureListener { error ->
+
+                synchronized(stateLock) {
+
+                    samplingRequestResolved =
+                        true
+
+                    samplingRequestActive =
+                        false
+
+                    updateRecognitionAvailabilityLocked()
+                }
+
+                Log.w(
+                    TAG,
+                    "Activity Sampling registration failed.",
+                    error,
+                )
+            }
+    }
+
+    private fun processTransitionIntent(
+        intent: Intent,
+    ) {
+
+        if (
+            !ActivityTransitionResult
+                .hasResult(intent)
+        ) {
+            return
+        }
+
+        val result =
+            ActivityTransitionResult
+                .extractResult(intent)
+                ?: return
+
+        result.transitionEvents
+            .forEach { event ->
+
+                val now =
+                    SystemClock.elapsedRealtime()
+
+                synchronized(stateLock) {
+
+                    when (event.activityType) {
+
+                        DetectedActivity.IN_VEHICLE -> {
+
+                            when (event.transitionType) {
+
+                                ActivityTransition
+                                    .ACTIVITY_TRANSITION_ENTER -> {
+
+                                    transitionVehicleActive =
+                                        true
+
+                                    markVehicleEvidenceLocked(
+                                        now,
+                                    )
+
+                                    Log.i(
+                                        TAG,
+                                        "TRANSITION ENTER: IN_VEHICLE",
+                                    )
+                                }
+
+                                ActivityTransition
+                                    .ACTIVITY_TRANSITION_EXIT -> {
+
+                                    transitionVehicleActive =
+                                        false
+
+                                    Log.i(
+                                        TAG,
+                                        "TRANSITION EXIT: IN_VEHICLE",
+                                    )
+
+                                    handleAuthoritativeVehicleExitLocked()
+                                }
+                            }
+                        }
+
+                        DetectedActivity.ON_BICYCLE -> {
+
+                            when (event.transitionType) {
+
+                                ActivityTransition
+                                    .ACTIVITY_TRANSITION_ENTER -> {
+
+                                    transitionBicycleActive =
+                                        true
+
+                                    markVehicleEvidenceLocked(
+                                        now,
+                                    )
+
+                                    Log.i(
+                                        TAG,
+                                        "TRANSITION ENTER: ON_BICYCLE",
+                                    )
+                                }
+
+                                ActivityTransition
+                                    .ACTIVITY_TRANSITION_EXIT -> {
+
+                                    transitionBicycleActive =
+                                        false
+
+                                    Log.i(
+                                        TAG,
+                                        "TRANSITION EXIT: ON_BICYCLE",
+                                    )
+
+                                    handleAuthoritativeVehicleExitLocked()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+    }
+
+    private fun processSamplingIntent(
+        intent: Intent,
+    ) {
+
+        if (
+            !ActivityRecognitionResult
+                .hasResult(intent)
+        ) {
+            return
+        }
+
+        val result =
+            ActivityRecognitionResult
+                .extractResult(intent)
+                ?: return
+
+        processSamplingActivities(
+            result.probableActivities,
+        )
+    }
+
+    private fun processSamplingActivities(
+        activities: List<DetectedActivity>,
+    ) {
+
+        val vehicleConfidence =
+            activities
+                .filter {
+                    it.type ==
+                            DetectedActivity.IN_VEHICLE ||
+                            it.type ==
+                            DetectedActivity.ON_BICYCLE
+                }
+                .maxOfOrNull {
+                    it.confidence
+                }
+                ?: 0
+
+        val onFootConfidence =
+            activities
+                .filter {
+                    it.type ==
+                            DetectedActivity.ON_FOOT ||
+                            it.type ==
+                            DetectedActivity.WALKING ||
+                            it.type ==
+                            DetectedActivity.RUNNING
+                }
+                .maxOfOrNull {
+                    it.confidence
+                }
+                ?: 0
+
+        lastVehicleConfidence =
+            vehicleConfidence
+
+        lastOnFootConfidence =
+            onFootConfidence
+
+        val now =
+            SystemClock.elapsedRealtime()
+
+        synchronized(stateLock) {
+
+            lastSamplingResultElapsedMs =
+                now
+
+            Log.d(
+                TAG,
+                "sample vehicle=$vehicleConfidence " +
+                        "onFoot=$onFootConfidence " +
+                        "transitionVehicle=$transitionVehicleActive " +
+                        "transitionBike=$transitionBicycleActive " +
+                        "samplingBlocked=$samplingVehicleBlocked",
+            )
+
+            /*
+             * Always prioritize vehicle evidence.
+             *
+             * Activity Recognition may report overlapping activities.
+             */
+            if (
+                vehicleConfidence >=
+                HIGH_VEHICLE_CONFIDENCE
+            ) {
+
+                markVehicleEvidenceLocked(
+                    now,
+                )
+
+                samplingVehicleBlocked =
+                    true
+
+                consecutiveVehicleSamples =
+                    REQUIRED_VEHICLE_SAMPLES
+
+                consecutiveOnFootSamples =
+                    0
+
+                Log.i(
+                    TAG,
+                    "Sampling vehicle BLOCKED immediately. confidence=$vehicleConfidence",
+                )
+
+                return
+            }
+
+            if (
+                vehicleConfidence >=
+                MODERATE_VEHICLE_CONFIDENCE
+            ) {
+
+                markVehicleEvidenceLocked(
+                    now,
+                )
+
+                if (
+                    lastVehicleCandidateAtElapsedMs == 0L ||
+                    now -
+                    lastVehicleCandidateAtElapsedMs >
+                    VEHICLE_SAMPLE_WINDOW_MS
+                ) {
+
+                    consecutiveVehicleSamples =
+                        1
+
+                } else {
+
+                    consecutiveVehicleSamples +=
+                        1
+                }
+
+                lastVehicleCandidateAtElapsedMs =
+                    now
+
+                consecutiveOnFootSamples =
+                    0
+
+                if (
+                    consecutiveVehicleSamples >=
+                    REQUIRED_VEHICLE_SAMPLES
+                ) {
+
+                    samplingVehicleBlocked =
+                        true
+
+                    Log.i(
+                        TAG,
+                        "Sampling vehicle BLOCKED after confirmation. confidence=$vehicleConfidence",
+                    )
+                }
+
+                return
+            }
+
+            /*
+             * Never let a noisy ON_FOOT sample override an active
+             * Transition IN_VEHICLE / ON_BICYCLE boundary.
+             */
+            if (
+                transitionVehicleActive ||
+                transitionBicycleActive
+            ) {
+
+                consecutiveOnFootSamples =
+                    0
+
+                return
+            }
+
+            if (
+                onFootConfidence >=
+                STRONG_ON_FOOT_CONFIDENCE
+            ) {
+
+                if (
+                    lastOnFootCandidateAtElapsedMs == 0L ||
+                    now -
+                    lastOnFootCandidateAtElapsedMs >
+                    ON_FOOT_SAMPLE_WINDOW_MS
+                ) {
+
+                    consecutiveOnFootSamples =
+                        1
+
+                } else {
+
+                    consecutiveOnFootSamples +=
+                        1
+                }
+
+                lastOnFootCandidateAtElapsedMs =
+                    now
+
+                consecutiveVehicleSamples =
+                    0
+
+                /*
+                 * Require repeated pedestrian evidence before
+                 * clearing provisional vehicle uncertainty.
+                 */
+                if (
+                    consecutiveOnFootSamples >=
+                    REQUIRED_ON_FOOT_SAMPLES &&
+                    (
+                            lastVehicleEvidenceElapsedMs == 0L ||
+                                    now -
+                                    lastVehicleEvidenceElapsedMs >=
+                                    MIN_TIME_AFTER_VEHICLE_EVIDENCE_MS
+                            )
+                ) {
+
+                    if (samplingVehicleBlocked) {
+
+                        Log.i(
+                            TAG,
+                            "Sampling vehicle block CLEARED by confirmed pedestrian activity.",
+                        )
+                    }
+
+                    samplingVehicleBlocked =
+                        false
+
+                    unresolvedVehicleEvidenceElapsedMs =
+                        0L
+
+                    lastVehicleCandidateAtElapsedMs =
+                        0L
+                }
+
+                return
+            }
+
+            /*
+             * STILL / UNKNOWN / TILTING intentionally do not
+             * clear a vehicle block.
+             *
+             * This is essential for stop-and-go traffic.
+             */
+        }
+    }
+
+    private fun handleAuthoritativeVehicleExitLocked() {
+
+        if (
+            transitionVehicleActive ||
+            transitionBicycleActive
+        ) {
+            return
+        }
+
+        /*
+         * Transition EXIT is authoritative.
+         *
+         * Clear the provisional sampling state so genuine walking
+         * can resume without waiting for several additional samples.
+         */
+        samplingVehicleBlocked =
+            false
+
+        consecutiveVehicleSamples =
+            0
+
+        consecutiveOnFootSamples =
+            0
+
+        lastVehicleCandidateAtElapsedMs =
+            0L
+
+        lastOnFootCandidateAtElapsedMs =
+            0L
+
+        unresolvedVehicleEvidenceElapsedMs =
+            0L
+    }
+
+    private fun markVehicleEvidenceLocked(
+        nowElapsedMs: Long,
+    ) {
+
+        lastVehicleEvidenceElapsedMs =
+            nowElapsedMs
+
+        unresolvedVehicleEvidenceElapsedMs =
+            nowElapsedMs
+    }
+
+    private fun transition(
+        activityType: Int,
+        transitionType: Int,
+    ): ActivityTransition {
+
+        return ActivityTransition
+            .Builder()
+            .setActivityType(
+                activityType,
+            )
+            .setActivityTransition(
+                transitionType,
+            )
+            .build()
+    }
+
+    private fun createPendingIntent(
+        action: String,
+        requestCode: Int,
+    ): PendingIntent {
+
+        val intent =
+            Intent(
+                action,
+            ).apply {
+
+                setPackage(
+                    appContext.packageName,
+                )
+            }
+
+        val flags =
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (
+                        Build.VERSION.SDK_INT >=
+                        Build.VERSION_CODES.S
+                    ) {
+                        PendingIntent.FLAG_MUTABLE
+                    } else {
+                        0
+                    }
+
+        return PendingIntent.getBroadcast(
+            appContext,
+            requestCode,
+            intent,
+            flags,
+        )
+    }
+
+    private fun updateRecognitionAvailabilityLocked() {
+
+        recognitionAvailable =
+            transitionRequestActive ||
+                    samplingRequestActive ||
+                    !transitionRequestResolved ||
+                    !samplingRequestResolved
+    }
+
+    private fun buildDebugSummaryLocked(): String {
+
+        return buildString {
+
+            append(
+                "AR available=$recognitionAvailable",
+            )
+
+            append(
+                " transitionCar=$transitionVehicleActive",
+            )
+
+            append(
+                " transitionBike=$transitionBicycleActive",
+            )
+
+            append(
+                " sampleBlock=$samplingVehicleBlocked",
+            )
+
+            append(
+                " vehicleConf=$lastVehicleConfidence",
+            )
+
+            append(
+                " onFootConf=$lastOnFootConfidence",
+            )
+        }
+    }
+
+    private fun resetRecognitionStateLocked() {
+
+        transitionVehicleActive =
+            false
+
+        transitionBicycleActive =
+            false
+
+        samplingVehicleBlocked =
+            false
+
+        consecutiveVehicleSamples =
+            0
+
+        consecutiveOnFootSamples =
+            0
+
+        lastVehicleCandidateAtElapsedMs =
+            0L
+
+        lastOnFootCandidateAtElapsedMs =
+            0L
+
+        lastVehicleEvidenceElapsedMs =
+            0L
+
+        unresolvedVehicleEvidenceElapsedMs =
+            0L
+
+        lastSamplingResultElapsedMs =
+            0L
+
+        lastVehicleConfidence =
+            0
+
+        lastOnFootConfidence =
+            0
+
+        transitionRequestResolved =
+            false
+
+        transitionRequestActive =
+            false
+
+        samplingRequestResolved =
+            false
+
+        samplingRequestActive =
+            false
+    }
+
+    private fun resetRuntimeStateLocked() {
+
+        resetRecognitionStateLocked()
+
+        started =
+            false
+
+        recognitionAvailable =
+            false
+
+        startedAtElapsedMs =
+            0L
+    }
+
+    private fun hasActivityPermission():
+            Boolean {
+
+        if (
+            Build.VERSION.SDK_INT <
+            Build.VERSION_CODES.Q
+        ) {
+            return true
+        }
+
+        return ContextCompat
+            .checkSelfPermission(
+                appContext,
+                Manifest.permission.ACTIVITY_RECOGNITION,
+            ) ==
+                PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun hasGooglePlayServices():
+            Boolean {
+
+        return GoogleApiAvailability
+            .getInstance()
+            .isGooglePlayServicesAvailable(
+                appContext,
+            ) ==
+                ConnectionResult.SUCCESS
+    }
+
+    companion object {
+
+        private const val TAG =
+            "PedoVehicleFilter"
+
+        private const val ACTION_TRANSITION_UPDATE =
+            "com.devzyden.pedodevandroid.activity.TRANSITION_UPDATE"
+
+        private const val ACTION_SAMPLING_UPDATE =
+            "com.devzyden.pedodevandroid.activity.SAMPLING_UPDATE"
+
+        private const val REQUEST_TRANSITION =
+            4401
+
+        private const val REQUEST_SAMPLING =
+            4402
+
+        /*
+         * Sampling is secondary only.
+         *
+         * Transition API remains the primary sticky vehicle signal.
+         */
+        private const val SAMPLING_INTERVAL_MS =
+            10_000L
+
+        /*
+         * Strong single sample:
+         * immediately provisional vehicle.
+         */
+        private const val HIGH_VEHICLE_CONFIDENCE =
+            75
+
+        /*
+         * Moderate vehicle evidence:
+         * hold steps and wait for another sample.
+         */
+        private const val MODERATE_VEHICLE_CONFIDENCE =
+            55
+
+        private const val STRONG_ON_FOOT_CONFIDENCE =
+            70
+
+        private const val REQUIRED_VEHICLE_SAMPLES =
+            2
+
+        private const val REQUIRED_ON_FOOT_SAMPLES =
+            2
+
+        private const val VEHICLE_SAMPLE_WINDOW_MS =
+            25_000L
+
+        private const val ON_FOOT_SAMPLE_WINDOW_MS =
+            30_000L
+
+        private const val INITIAL_CLASSIFICATION_WARMUP_MS =
+            15_000L
+
+        private const val UNCERTAIN_VEHICLE_HOLD_MS =
+            20_000L
+
+        private const val MIN_TIME_AFTER_VEHICLE_EVIDENCE_MS =
+            12_000L
+
+        private const val SAMPLING_RESULT_FRESH_MS =
+            25_000L
+
+        /*
+         * Safety valve only for Sampling API.
+         *
+         * Transition vehicle state never expires here.
+         */
+        private const val SAMPLING_BLOCK_STALE_MS =
+            180_000L
+    }
+}
+
+##################################################
+FILE: app/src/main/java/com/devzyden/pedodevandroid/data/local/dao/DailyStepDao.kt
+##################################################
+package com.devzyden.pedodevandroid.data.local.dao
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import com.devzyden.pedodevandroid.data.local.entity.DailyStepEntity
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+abstract class DailyStepDao {
+
+    @Insert(
+        onConflict = OnConflictStrategy.IGNORE,
+    )
+    protected abstract suspend fun insertIfAbsent(
+        entity: DailyStepEntity,
+    ): Long
+
+    @Query(
+        """
+        UPDATE daily_steps
+        SET step_count = step_count + :delta,
+            last_updated_at = :updatedAt
+        WHERE date = :date
+        """
+    )
+    protected abstract suspend fun incrementInternal(
+        date: String,
+        delta: Int,
+        updatedAt: Long,
+    )
+
+    @Query(
+        """
+        SELECT COALESCE(
+            (
+                SELECT step_count
+                FROM daily_steps
+                WHERE date = :date
+                LIMIT 1
+            ),
+            0
+        )
+        """
+    )
+    abstract suspend fun getStepCount(
+        date: String,
+    ): Int
+
+    @Query(
+        """
+        SELECT *
+        FROM daily_steps
+        WHERE date = :date
+        LIMIT 1
+        """
+    )
+    abstract fun observeDay(
+        date: String,
+    ): Flow<DailyStepEntity?>
+
+    @Query(
+        """
+        SELECT *
+        FROM daily_steps
+        WHERE date BETWEEN :startDate AND :endDate
+        ORDER BY date ASC
+        """
+    )
+    abstract fun observeRange(
+        startDate: String,
+        endDate: String,
+    ): Flow<List<DailyStepEntity>>
+
+    @Query(
+        """
+        SELECT COALESCE(
+            SUM(step_count),
+            0
+        )
+        FROM daily_steps
+        WHERE date BETWEEN :startDate AND :endDate
+        """
+    )
+    abstract fun observeTotalForRange(
+        startDate: String,
+        endDate: String,
+    ): Flow<Int>
+
+    @Transaction
+    open suspend fun addSteps(
+        date: String,
+        delta: Int,
+        updatedAt: Long,
+    ): Int {
+
+        if (delta <= 0) {
+            return getStepCount(
+                date,
+            )
+        }
+
+        insertIfAbsent(
+            DailyStepEntity(
+                date = date,
+                stepCount = 0,
+                lastUpdatedAt = updatedAt,
+            ),
+        )
+
+        incrementInternal(
+            date = date,
+            delta = delta,
+            updatedAt = updatedAt,
+        )
+
+        return getStepCount(
+            date,
+        )
+    }
+}
+
+##################################################
+FILE: app/src/main/java/com/devzyden/pedodevandroid/data/local/entity/DailyStepEntity.kt
+##################################################
+package com.devzyden.pedodevandroid.data.local.entity
+
+import androidx.room.ColumnInfo
+import androidx.room.Entity
+import androidx.room.PrimaryKey
+
+@Entity(
+    tableName = "daily_steps",
+)
+data class DailyStepEntity(
+
+    @PrimaryKey
+    @ColumnInfo(name = "date")
+    val date: String,
+
+    @ColumnInfo(name = "step_count")
+    val stepCount: Int,
+
+    @ColumnInfo(name = "last_updated_at")
+    val lastUpdatedAt: Long,
+)
+
+##################################################
+FILE: app/src/main/java/com/devzyden/pedodevandroid/data/local/PedoDatabase.kt
+##################################################
+package com.devzyden.pedodevandroid.data.local
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import com.devzyden.pedodevandroid.data.local.dao.DailyStepDao
+import com.devzyden.pedodevandroid.data.local.entity.DailyStepEntity
+
+@Database(
+    entities = [
+        DailyStepEntity::class,
+    ],
+    version = 1,
+    exportSchema = false,
+)
+abstract class PedoDatabase :
+    RoomDatabase() {
+
+    abstract fun dailyStepDao():
+            DailyStepDao
+
+    companion object {
+        private const val DATABASE_NAME = "pedodev.db"
+        @Volatile
+        private var INSTANCE:
+                PedoDatabase? = null
+
+        fun getInstance(
+            context: Context,
+        ): PedoDatabase {
+
+            return INSTANCE
+                ?: synchronized(this) {
+
+                    INSTANCE
+                        ?: Room
+                            .databaseBuilder(
+                                context.applicationContext,
+                                PedoDatabase::class.java,
+                                DATABASE_NAME,
+                            )
+                            .build()
+                            .also {
+                                INSTANCE = it
+                            }
+                }
+        }
+    }
+}
+
+##################################################
+FILE: app/src/main/java/com/devzyden/pedodevandroid/data/repository/StepRepository.kt
+##################################################
+package com.devzyden.pedodevandroid.data.repository
+
+import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorManager
+import com.devzyden.pedodevandroid.data.local.PedoDatabase
+import com.devzyden.pedodevandroid.data.local.entity.DailyStepEntity
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import java.time.LocalDate
+import java.time.YearMonth
+
+class StepRepository(
+    context: Context,
+) {
+
+    private val appContext =
+        context.applicationContext
+
+    private val database =
+        PedoDatabase.getInstance(
+            appContext,
+        )
+
+    private val dailyStepDao =
+        database.dailyStepDao()
+
+    private val sensorManager =
+        appContext.getSystemService(
+            Context.SENSOR_SERVICE,
+        ) as SensorManager
+
+    fun isSupported(): Boolean {
+
+        return sensorManager
+            .getDefaultSensor(
+                Sensor.TYPE_STEP_COUNTER,
+            ) != null
+    }
+
+    fun observeTodaySteps():
+            Flow<Int> {
+
+        return dailyStepDao
+            .observeDay(
+                today(),
+            )
+            .map { entity ->
+
+                entity?.stepCount
+                    ?: 0
+            }
+    }
+
+    suspend fun getTodaySteps():
+            Int {
+
+        return dailyStepDao
+            .getStepCount(
+                today(),
+            )
+    }
+
+    suspend fun addSteps(
+        delta: Int,
+    ): Int {
+
+        return dailyStepDao.addSteps(
+            date = today(),
+            delta = delta,
+            updatedAt =
+                System.currentTimeMillis(),
+        )
+    }
+
+    fun observeMonth(
+        yearMonth: YearMonth,
+    ): Flow<List<DailyStepEntity>> {
+
+        return dailyStepDao
+            .observeRange(
+                startDate =
+                    yearMonth
+                        .atDay(1)
+                        .toString(),
+
+                endDate =
+                    yearMonth
+                        .atEndOfMonth()
+                        .toString(),
+            )
+    }
+
+    fun observeMonthTotal(
+        yearMonth: YearMonth,
+    ): Flow<Int> {
+
+        return dailyStepDao
+            .observeTotalForRange(
+                startDate =
+                    yearMonth
+                        .atDay(1)
+                        .toString(),
+
+                endDate =
+                    yearMonth
+                        .atEndOfMonth()
+                        .toString(),
+            )
+    }
+
+    private fun today():
+            String {
+
+        return LocalDate
+            .now()
+            .toString()
+    }
+}
+
+##################################################
+FILE: app/src/main/java/com/devzyden/pedodevandroid/data/service/StepTrackingForegroundService.kt
+##################################################
+package com.devzyden.pedodevandroid.data.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import com.devzyden.pedodevandroid.R
+import com.devzyden.pedodevandroid.data.activity.VehicleActivityFilter
+import com.devzyden.pedodevandroid.data.preference.TrackingPreference
+import com.devzyden.pedodevandroid.data.repository.StepRepository
+import com.devzyden.pedodevandroid.data.step.StepCounterStateStore
+import com.devzyden.pedodevandroid.data.step.StepSensorTracker
+import com.devzyden.pedodevandroid.ui.home.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import java.text.NumberFormat
+
+class StepTrackingForegroundService :
+    Service(),
+    StepSensorTracker.Listener {
+
+    private val serviceScope =
+        CoroutineScope(
+            SupervisorJob() +
+                    Dispatchers.Default,
+        )
+
+    private lateinit var stepRepository:
+            StepRepository
+
+    private lateinit var counterStateStore:
+            StepCounterStateStore
+
+    private lateinit var vehicleActivityFilter:
+            VehicleActivityFilter
+
+    private lateinit var stepSensorTracker:
+            StepSensorTracker
+
+    private lateinit var trackingPreference:
+            TrackingPreference
+
+    private var currentSteps =
+        0
+
+    private var currentStatus =
+        "Starting step tracking…"
+
+    private var currentDebugText =
+        ""
+
+    override fun onCreate() {
+
+        super.onCreate()
+
+        trackingPreference =
+            TrackingPreference(
+                applicationContext,
+            )
+
+        stepRepository =
+            StepRepository(
+                applicationContext,
+            )
+
+        counterStateStore =
+            StepCounterStateStore(
+                applicationContext,
+            )
+
+        /*
+         * ONE activity recognition owner only.
+         *
+         * No VehicleActivityMonitor.
+         * No second ActivityRecognitionGate.
+         */
+        vehicleActivityFilter =
+            VehicleActivityFilter(
+                applicationContext,
+            )
+
+        stepSensorTracker =
+            StepSensorTracker(
+                context =
+                    applicationContext,
+
+                repository =
+                    stepRepository,
+
+                counterStateStore =
+                    counterStateStore,
+
+                movementContext = {
+                    vehicleActivityFilter
+                        .snapshot()
+                },
+
+                listener =
+                    this,
+            )
+
+        createNotificationChannel()
+
+        observeTodaySteps()
+    }
+
+    override fun onStartCommand(
+        intent: Intent?,
+        flags: Int,
+        startId: Int,
+    ): Int {
+
+        if (
+            intent?.action ==
+            ACTION_STOP
+        ) {
+
+            stopTrackingService(
+                userInitiated =
+                    true,
+            )
+
+            return START_NOT_STICKY
+        }
+
+        /*
+         * Foreground promotion must happen immediately.
+         */
+        startAsForeground()
+
+        /*
+         * Do not resurrect tracking if the user explicitly
+         * disabled it.
+         */
+        if (
+            !trackingPreference
+                .trackingEnabled
+        ) {
+
+            currentStatus =
+                "Step tracking disabled"
+
+            updateNotification()
+
+            stopForeground(
+                STOP_FOREGROUND_REMOVE,
+            )
+
+            stopSelf()
+
+            return START_NOT_STICKY
+        }
+
+        /*
+         * Start activity classification BEFORE the sensor.
+         *
+         * The filter begins in a short HOLD/warm-up state,
+         * preventing immediate unclassified deltas from being
+         * credited.
+         */
+        vehicleActivityFilter.start()
+
+        val started =
+            stepSensorTracker.start()
+
+        currentStatus =
+            if (started) {
+                "Step tracking active"
+            } else {
+                "Step sensor unavailable"
+            }
+
+        updateNotification()
+
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+
+        /*
+         * System/service destruction must NOT change
+         * trackingPreference.trackingEnabled.
+         *
+         * That preference represents user intent.
+         */
+        stepSensorTracker.release()
+
+        vehicleActivityFilter.stop()
+
+        serviceScope.cancel()
+
+        super.onDestroy()
+    }
+
+    override fun onBind(
+        intent: Intent?,
+    ): IBinder? =
+        null
+
+    override fun onStepsChanged(
+        steps: Int,
+    ) {
+
+        currentSteps =
+            steps.coerceAtLeast(0)
+
+        currentStatus =
+            if (
+                currentSteps >=
+                DAILY_GOAL
+            ) {
+                "Daily step goal reached"
+            } else {
+                "Step tracking active"
+            }
+
+        updateNotification()
+    }
+
+    override fun onStatusChanged(
+        message: String,
+    ) {
+
+        currentStatus =
+            message
+
+        updateNotification()
+    }
+
+    override fun onSensorUnavailable() {
+
+        currentStatus =
+            "Step sensor unavailable"
+
+        updateNotification()
+    }
+
+    override fun onDebugInfoChanged(
+        debugText: String,
+    ) {
+
+        currentDebugText =
+            debugText
+
+        updateNotification()
+    }
+
+    private fun observeTodaySteps() {
+
+        serviceScope.launch {
+
+            stepRepository
+                .observeTodaySteps()
+                .collectLatest { steps ->
+
+                    currentSteps =
+                        steps.coerceAtLeast(0)
+
+                    updateNotification()
+                }
+        }
+    }
+
+    private fun startAsForeground() {
+
+        val notification =
+            buildNotification()
+
+        if (
+            Build.VERSION.SDK_INT >=
+            Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        ) {
+
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo
+                    .FOREGROUND_SERVICE_TYPE_HEALTH,
+            )
+
+        } else {
+
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+            )
+        }
+    }
+
+    private fun updateNotification() {
+
+        val manager =
+            getSystemService(
+                Context.NOTIFICATION_SERVICE,
+            ) as NotificationManager
+
+        manager.notify(
+            NOTIFICATION_ID,
+            buildNotification(),
+        )
+    }
+
+    private fun buildNotification():
+            Notification {
+
+        val safeSteps =
+            currentSteps
+                .coerceAtLeast(0)
+
+        val formattedSteps =
+            NumberFormat
+                .getIntegerInstance()
+                .format(
+                    safeSteps,
+                )
+
+        val progressText =
+            "$formattedSteps / 8,000 steps"
+
+        val expandedText =
+            buildString {
+
+                appendLine(
+                    progressText,
+                )
+
+                append(
+                    currentStatus,
+                )
+
+                if (
+                    currentDebugText
+                        .isNotBlank()
+                ) {
+
+                    appendLine()
+                    appendLine()
+
+                    append(
+                        currentDebugText,
+                    )
+                }
+            }
+
+        return NotificationCompat
+            .Builder(
+                this,
+                CHANNEL_ID,
+            )
+            .setSmallIcon(
+                R.drawable.ic_steps_24,
+            )
+            .setContentTitle(
+                progressText,
+            )
+            .setContentText(
+                currentStatus,
+            )
+            .setStyle(
+                NotificationCompat
+                    .BigTextStyle()
+                    .bigText(
+                        expandedText,
+                    ),
+            )
+            .setProgress(
+                DAILY_GOAL,
+                safeSteps.coerceAtMost(
+                    DAILY_GOAL,
+                ),
+                false,
+            )
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setCategory(
+                NotificationCompat.CATEGORY_STATUS,
+            )
+            .setPriority(
+                NotificationCompat.PRIORITY_LOW,
+            )
+            .setContentIntent(
+                openAppPendingIntent(),
+            )
+            .addAction(
+                0,
+                "Stop",
+                stopPendingIntent(),
+            )
+            .build()
+    }
+
+    private fun stopTrackingService(
+        userInitiated: Boolean,
+    ) {
+
+        if (userInitiated) {
+
+            /*
+             * Important for notification Stop.
+             *
+             * Prevent WorkManager from bringing tracking back
+             * after the user intentionally stopped it.
+             */
+            trackingPreference
+                .trackingEnabled =
+                false
+        }
+
+        stepSensorTracker.stop()
+
+        vehicleActivityFilter.stop()
+
+        stopForeground(
+            STOP_FOREGROUND_REMOVE,
+        )
+
+        stopSelf()
+    }
+
+    private fun openAppPendingIntent():
+            PendingIntent {
+
+        val intent =
+            Intent(
+                this,
+                MainActivity::class.java,
+            ).apply {
+
+                flags =
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+
+        return PendingIntent
+            .getActivity(
+                this,
+                REQUEST_OPEN_APP,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                        PendingIntent.FLAG_IMMUTABLE,
+            )
+    }
+
+    private fun stopPendingIntent():
+            PendingIntent {
+
+        val intent =
+            Intent(
+                this,
+                StepTrackingForegroundService::class.java,
+            ).apply {
+
+                action =
+                    ACTION_STOP
+            }
+
+        return PendingIntent
+            .getService(
+                this,
+                REQUEST_STOP_SERVICE,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                        PendingIntent.FLAG_IMMUTABLE,
+            )
+    }
+
+    private fun createNotificationChannel() {
+
+        if (
+            Build.VERSION.SDK_INT <
+            Build.VERSION_CODES.O
+        ) {
+            return
+        }
+
+        val channel =
+            NotificationChannel(
+                CHANNEL_ID,
+                CHANNEL_NAME,
+                NotificationManager
+                    .IMPORTANCE_LOW,
+            ).apply {
+
+                description =
+                    "Shows daily step tracking progress."
+
+                setShowBadge(
+                    false,
+                )
+            }
+
+        val manager =
+            getSystemService(
+                Context.NOTIFICATION_SERVICE,
+            ) as NotificationManager
+
+        manager.createNotificationChannel(
+            channel,
+        )
+    }
+
+    companion object {
+
+        private const val CHANNEL_ID =
+            "daily_step_tracking"
+
+        private const val CHANNEL_NAME =
+            "Daily step tracking"
+
+        private const val NOTIFICATION_ID =
+            8_000
+
+        private const val DAILY_GOAL =
+            8_000
+
+        private const val ACTION_STOP =
+            "com.devzyden.pedodevandroid.action.STOP_STEP_TRACKING"
+
+        private const val REQUEST_OPEN_APP =
+            1001
+
+        private const val REQUEST_STOP_SERVICE =
+            1002
+
+        fun start(
+            context: Context,
+        ) {
+
+            val intent =
+                Intent(
+                    context,
+                    StepTrackingForegroundService::class.java,
+                )
+
+            androidx.core.content.ContextCompat
+                .startForegroundService(
+                    context,
+                    intent,
+                )
+        }
+
+        fun stop(
+            context: Context,
+        ) {
+
+            val intent =
+                Intent(
+                    context,
+                    StepTrackingForegroundService::class.java,
+                ).apply {
+
+                    action =
+                        ACTION_STOP
+                }
+
+            context.startService(
+                intent,
+            )
+        }
+    }
+}
+
+##################################################
+FILE: app/src/main/java/com/devzyden/pedodevandroid/data/step/StepSensorTracker.kt
+##################################################
+package com.devzyden.pedodevandroid.data.step
+
+import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.os.SystemClock
+import com.devzyden.pedodevandroid.data.repository.StepRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+
+class StepSensorTracker(
+    context: Context,
+    private val repository: StepRepository,
+    private val counterStateStore: StepCounterStateStore,
+    private val movementContext: () -> StepMovementContext,
+    private val listener: Listener,
+) : SensorEventListener {
+
+    interface Listener {
+
+        fun onStepsChanged(
+            steps: Int,
+        )
+
+        fun onStatusChanged(
+            message: String,
+        )
+
+        fun onSensorUnavailable()
+
+        fun onDebugInfoChanged(
+            debugText: String,
+        )
+    }
+
+    private var pendingResolutionJob: Job? =
+        null
+
+    private val appContext =
+        context.applicationContext
+
+    private val sensorManager =
+        appContext.getSystemService(
+            Context.SENSOR_SERVICE,
+        ) as SensorManager
+
+    private val stepCounterSensor =
+        sensorManager.getDefaultSensor(
+            Sensor.TYPE_STEP_COUNTER,
+        )
+
+    private val trackerScope =
+        CoroutineScope(
+            SupervisorJob() +
+                    Dispatchers.Default,
+        )
+
+    private val eventMutex =
+        Mutex()
+
+    @Volatile
+    private var started =
+        false
+
+    @Volatile
+    private var registered =
+        false
+
+    @Volatile
+    private var lastRawCounter:
+            Float? = null
+
+    @Volatile
+    private var lastAcceptedDelta =
+        0
+
+    @Volatile
+    private var lastIgnoredDelta =
+        0
+
+    @Volatile
+    private var lastStatus =
+        "Step tracking not started"
+
+    /*
+     * Small temporary quarantine.
+     *
+     * We do NOT write these steps to Room until movement
+     * classification is sufficiently safe.
+     */
+    private var pendingSteps =
+        0
+
+    private var pendingSinceElapsedMs =
+        0L
+
+    private var pendingContainsVehicleRisk =
+        false
+
+    fun start(): Boolean {
+
+        if (started) {
+            return registered
+        }
+
+        if (stepCounterSensor == null) {
+
+            started =
+                false
+
+            registered =
+                false
+
+            lastStatus =
+                "Step counter sensor unavailable"
+
+            listener.onSensorUnavailable()
+
+            notifyDebug(
+                rawCounter = null,
+                previousCounter = null,
+                delta = 0,
+                reason = "SENSOR_UNAVAILABLE",
+                movement = null,
+            )
+
+            return false
+        }
+
+        clearPending()
+
+        started =
+            true
+
+        registered =
+            sensorManager.registerListener(
+                this,
+                stepCounterSensor,
+                SensorManager.SENSOR_DELAY_UI,
+                0,
+            )
+
+        if (!registered) {
+
+            started =
+                false
+
+            lastStatus =
+                "Step counter registration failed"
+
+            listener.onSensorUnavailable()
+
+            notifyDebug(
+                rawCounter = null,
+                previousCounter = null,
+                delta = 0,
+                reason = "REGISTER_FAILED",
+                movement = null,
+            )
+
+            return false
+        }
+
+        trackerScope.launch {
+
+            val todaySteps =
+                repository.getTodaySteps()
+
+            listener.onStepsChanged(
+                todaySteps,
+            )
+
+            lastStatus =
+                "Waiting for the first reading"
+
+            listener.onStatusChanged(
+                lastStatus,
+            )
+
+            notifyDebug(
+                rawCounter = null,
+                previousCounter = null,
+                delta = 0,
+                reason = "REGISTERED",
+                movement = movementContext(),
+            )
+        }
+
+        return true
+    }
+
+    fun stop() {
+
+        if (!started) {
+            return
+        }
+
+        /*
+         * Set false before unregistering so already queued
+         * SensorEvent coroutines cannot continue processing.
+         */
+        started =
+            false
+
+        sensorManager.unregisterListener(
+            this,
+        )
+
+        registered =
+            false
+
+        clearPending()
+
+        lastStatus =
+            "Step tracking stopped"
+
+        listener.onStatusChanged(
+            lastStatus,
+        )
+
+        notifyDebug(
+            rawCounter =
+                lastRawCounter,
+
+            previousCounter =
+                lastRawCounter,
+
+            delta =
+                0,
+
+            reason =
+                "STOPPED",
+
+            movement =
+                null,
+        )
+    }
+
+    fun release() {
+
+        stop()
+
+        trackerScope.cancel()
+    }
+
+    fun isSupported(): Boolean =
+        stepCounterSensor != null
+
+    override fun onSensorChanged(
+        event: SensorEvent,
+    ) {
+
+        if (!started) {
+            return
+        }
+
+        if (
+            event.sensor.type !=
+            Sensor.TYPE_STEP_COUNTER
+        ) {
+            return
+        }
+
+        if (
+            event.values.isEmpty()
+        ) {
+            return
+        }
+
+        val currentCounter =
+            event.values[0]
+
+        trackerScope.launch {
+
+            eventMutex.withLock {
+
+                if (!started) {
+                    return@withLock
+                }
+
+                processStepCounterReading(
+                    currentCounter,
+                )
+            }
+        }
+    }
+
+    private suspend fun processStepCounterReading(
+        currentCounter: Float,
+    ) {
+
+        val previousCounter =
+            counterStateStore
+                .getLastCounterValue()
+
+        lastRawCounter =
+            currentCounter
+
+        if (previousCounter == null) {
+
+            counterStateStore
+                .setLastCounterValue(
+                    currentCounter,
+                )
+
+            clearPending()
+
+            lastStatus =
+                "Waiting for movement"
+
+            listener.onStatusChanged(
+                lastStatus,
+            )
+
+            notifyDebug(
+                rawCounter =
+                    currentCounter,
+
+                previousCounter =
+                    null,
+
+                delta =
+                    0,
+
+                reason =
+                    "BASELINE_CREATED",
+
+                movement =
+                    movementContext(),
+            )
+
+            return
+        }
+
+        if (
+            currentCounter <
+            previousCounter
+        ) {
+
+            /*
+             * Device reboot / hardware counter reset.
+             */
+            counterStateStore
+                .setLastCounterValue(
+                    currentCounter,
+                )
+
+            clearPending()
+
+            lastAcceptedDelta =
+                0
+
+            lastIgnoredDelta =
+                0
+
+            lastStatus =
+                "Step counter baseline reset"
+
+            listener.onStatusChanged(
+                lastStatus,
+            )
+
+            notifyDebug(
+                rawCounter =
+                    currentCounter,
+
+                previousCounter =
+                    previousCounter,
+
+                delta =
+                    0,
+
+                reason =
+                    "COUNTER_RESET",
+
+                movement =
+                    movementContext(),
+            )
+
+            return
+        }
+
+        val rawDelta =
+            (
+                    currentCounter -
+                            previousCounter
+                    )
+                .roundToInt()
+                .coerceAtLeast(0)
+
+        if (rawDelta == 0) {
+
+            notifyDebug(
+                rawCounter =
+                    currentCounter,
+
+                previousCounter =
+                    previousCounter,
+
+                delta =
+                    0,
+
+                reason =
+                    "NO_DELTA",
+
+                movement =
+                    movementContext(),
+            )
+
+            return
+        }
+
+        /*
+         * CRITICAL:
+         *
+         * Always consume / advance the hardware raw counter BEFORE
+         * deciding ACCEPT / HOLD / REJECT.
+         *
+         * Therefore rejected vehicle steps cannot leak into a
+         * future walking delta.
+         */
+        counterStateStore
+            .setLastCounterValue(
+                currentCounter,
+            )
+
+        if (
+            rawDelta >
+            MAX_SAFE_DELTA
+        ) {
+
+            val ignored =
+                rawDelta +
+                        pendingSteps
+
+            clearPending()
+
+            lastIgnoredDelta =
+                ignored
+
+            lastAcceptedDelta =
+                0
+
+            lastStatus =
+                "Large sensor jump ignored"
+
+            listener.onStatusChanged(
+                lastStatus,
+            )
+
+            notifyDebug(
+                rawCounter =
+                    currentCounter,
+
+                previousCounter =
+                    previousCounter,
+
+                delta =
+                    rawDelta,
+
+                reason =
+                    "LARGE_DELTA_IGNORED",
+
+                movement =
+                    movementContext(),
+            )
+
+            return
+        }
+
+        val movement =
+            movementContext()
+
+        when (movement.decision) {
+
+            StepMovementDecision.REJECT -> {
+
+                rejectVehicleDelta(
+                    rawDelta =
+                        rawDelta,
+
+                    rawCounter =
+                        currentCounter,
+
+                    previousCounter =
+                        previousCounter,
+
+                    movement =
+                        movement,
+                )
+            }
+
+            StepMovementDecision.HOLD -> {
+
+                holdPendingDelta(
+                    rawDelta =
+                        rawDelta,
+
+                    rawCounter =
+                        currentCounter,
+
+                    previousCounter =
+                        previousCounter,
+
+                    movement =
+                        movement,
+                )
+            }
+
+            StepMovementDecision.ACCEPT -> {
+
+                acceptSafeDelta(
+                    rawDelta =
+                        rawDelta,
+
+                    rawCounter =
+                        currentCounter,
+
+                    previousCounter =
+                        previousCounter,
+
+                    movement =
+                        movement,
+                )
+            }
+        }
+    }
+
+    private fun rejectVehicleDelta(
+        rawDelta: Int,
+        rawCounter: Float,
+        previousCounter: Float,
+        movement: StepMovementContext,
+    ) {
+
+        val rejected =
+            rawDelta +
+                    pendingSteps
+
+        clearPending()
+
+        lastIgnoredDelta =
+            rejected
+
+        lastAcceptedDelta =
+            0
+
+        lastStatus =
+            "Vehicle movement ignored"
+
+        listener.onStatusChanged(
+            lastStatus,
+        )
+
+        notifyDebug(
+            rawCounter =
+                rawCounter,
+
+            previousCounter =
+                previousCounter,
+
+            delta =
+                rawDelta,
+
+            reason =
+                "VEHICLE_REJECTED",
+
+            movement =
+                movement,
+        )
+    }
+
+    private fun holdPendingDelta(
+        rawDelta: Int,
+        rawCounter: Float,
+        previousCounter: Float,
+        movement: StepMovementContext,
+    ) {
+
+        val now =
+            SystemClock.elapsedRealtime()
+
+        if (pendingSteps == 0) {
+
+            pendingSinceElapsedMs =
+                now
+
+            pendingContainsVehicleRisk =
+                movement.vehicleRisk
+
+        } else {
+
+            pendingContainsVehicleRisk =
+                pendingContainsVehicleRisk ||
+                        movement.vehicleRisk
+        }
+
+        val newPendingTotal =
+            pendingSteps +
+                    rawDelta
+
+        if (
+            newPendingTotal >
+            MAX_PENDING_STEPS
+        ) {
+
+            lastIgnoredDelta =
+                newPendingTotal
+
+            lastAcceptedDelta =
+                0
+
+            clearPending()
+
+            lastStatus =
+                "Unverified movement ignored"
+
+            listener.onStatusChanged(
+                lastStatus,
+            )
+
+            notifyDebug(
+                rawCounter =
+                    rawCounter,
+
+                previousCounter =
+                    previousCounter,
+
+                delta =
+                    rawDelta,
+
+                reason =
+                    "PENDING_OVERFLOW_REJECTED",
+
+                movement =
+                    movement,
+            )
+
+            return
+        }
+
+        pendingSteps =
+            newPendingTotal
+
+        lastAcceptedDelta =
+            0
+
+        lastIgnoredDelta =
+            0
+
+        lastStatus =
+            "Verifying movement"
+
+        listener.onStatusChanged(
+            lastStatus,
+        )
+
+        notifyDebug(
+            rawCounter =
+                rawCounter,
+
+            previousCounter =
+                previousCounter,
+
+            delta =
+                rawDelta,
+
+            reason =
+                "PENDING_VERIFICATION",
+
+            movement =
+                movement,
+        )
+
+        /*
+         * Important:
+         *
+         * Pending steps must be re-evaluated even when the user
+         * stops walking and therefore no new TYPE_STEP_COUNTER
+         * event arrives.
+         */
+        schedulePendingResolution()
+    }
+
+    private fun schedulePendingResolution() {
+
+        if (
+            pendingResolutionJob
+                ?.isActive == true
+        ) {
+            return
+        }
+
+        pendingResolutionJob =
+            trackerScope.launch {
+
+                while (started) {
+
+                    delay(
+                        PENDING_RECHECK_INTERVAL_MS,
+                    )
+
+                    val keepWaiting =
+                        eventMutex.withLock {
+
+                            resolvePendingWithoutSensorEvent()
+                        }
+
+                    if (!keepWaiting) {
+                        break
+                    }
+                }
+
+                pendingResolutionJob =
+                    null
+            }
+    }
+
+
+    private suspend fun resolvePendingWithoutSensorEvent():
+            Boolean {
+
+        if (
+            !started ||
+            pendingSteps <= 0
+        ) {
+            return false
+        }
+
+        val now =
+            SystemClock.elapsedRealtime()
+
+        val pendingAgeMs =
+            if (
+                pendingSinceElapsedMs > 0L
+            ) {
+                now -
+                        pendingSinceElapsedMs
+            } else {
+                0L
+            }
+
+        val movement =
+            movementContext()
+
+        val vehicleEvidenceInsidePending =
+            pendingSinceElapsedMs > 0L &&
+                    movement
+                        .lastVehicleEvidenceElapsedMs >
+                    0L &&
+                    movement
+                        .lastVehicleEvidenceElapsedMs >=
+                    pendingSinceElapsedMs
+
+        /*
+         * Confirmed car/bicycle:
+         * throw away the whole pending batch.
+         */
+        if (
+            movement.decision ==
+            StepMovementDecision.REJECT
+        ) {
+
+            rejectPendingSteps(
+                reason =
+                    "PENDING_VEHICLE_REJECTED",
+
+                movement =
+                    movement,
+            )
+
+            return false
+        }
+
+        /*
+         * Pending window overlapped vehicle evidence.
+         *
+         * Even if Activity Recognition later becomes ACCEPT,
+         * don't reward this ambiguous batch.
+         */
+        if (
+            movement.decision ==
+            StepMovementDecision.ACCEPT &&
+            (
+                    pendingContainsVehicleRisk ||
+                            vehicleEvidenceInsidePending
+                    )
+        ) {
+
+            rejectPendingSteps(
+                reason =
+                    "PENDING_VEHICLE_RISK_REJECTED",
+
+                movement =
+                    movement,
+            )
+
+            return false
+        }
+
+        /*
+         * Movement is now considered safe.
+         *
+         * We no longer require another hardware step event.
+         */
+        if (
+            movement.decision ==
+            StepMovementDecision.ACCEPT &&
+            pendingAgeMs >=
+            MIN_PENDING_VERIFICATION_MS
+        ) {
+
+            acceptPendingSteps(
+                movement =
+                    movement,
+            )
+
+            return false
+        }
+
+        /*
+         * Never keep unverified steps forever.
+         *
+         * For anti-cheat purposes an unresolved batch is discarded
+         * rather than guessed as walking.
+         */
+        if (
+            pendingAgeMs >=
+            MAX_PENDING_AGE_MS
+        ) {
+
+            rejectPendingSteps(
+                reason =
+                    "PENDING_TIMEOUT_REJECTED",
+
+                movement =
+                    movement,
+            )
+
+            return false
+        }
+
+        return true
+    }
+
+
+    private suspend fun acceptPendingSteps(
+        movement: StepMovementContext,
+    ) {
+
+        val accepted =
+            pendingSteps
+
+        if (accepted <= 0) {
+            clearPending(
+                cancelResolutionJob =
+                    false,
+            )
+            return
+        }
+
+        clearPending(
+            cancelResolutionJob =
+                false,
+        )
+
+        val updatedSteps =
+            repository.addSteps(
+                accepted,
+            )
+
+        lastAcceptedDelta =
+            accepted
+
+        lastIgnoredDelta =
+            0
+
+        lastStatus =
+            "Step tracking active"
+
+        listener.onStepsChanged(
+            updatedSteps,
+        )
+
+        listener.onStatusChanged(
+            lastStatus,
+        )
+
+        notifyDebug(
+            rawCounter =
+                lastRawCounter,
+
+            previousCounter =
+                lastRawCounter,
+
+            delta =
+                0,
+
+            reason =
+                "PENDING_ACCEPTED",
+
+            movement =
+                movement,
+        )
+    }
+
+
+    private fun rejectPendingSteps(
+        reason: String,
+        movement: StepMovementContext,
+    ) {
+
+        val rejected =
+            pendingSteps
+
+        clearPending(
+            cancelResolutionJob =
+                false,
+        )
+
+        lastAcceptedDelta =
+            0
+
+        lastIgnoredDelta =
+            rejected
+
+        lastStatus =
+            if (
+                movement.vehicleRisk
+            ) {
+                "Vehicle movement ignored"
+            } else {
+                "Unverified movement ignored"
+            }
+
+        listener.onStatusChanged(
+            lastStatus,
+        )
+
+        notifyDebug(
+            rawCounter =
+                lastRawCounter,
+
+            previousCounter =
+                lastRawCounter,
+
+            delta =
+                0,
+
+            reason =
+                reason,
+
+            movement =
+                movement,
+        )
+    }
+
+    private suspend fun acceptSafeDelta(
+        rawDelta: Int,
+        rawCounter: Float,
+        previousCounter: Float,
+        movement: StepMovementContext,
+    ) {
+
+        val now =
+            SystemClock.elapsedRealtime()
+
+        val hadPending =
+            pendingSteps > 0
+
+        val pendingAgeMs =
+            if (
+                hadPending &&
+                pendingSinceElapsedMs > 0L
+            ) {
+                now -
+                        pendingSinceElapsedMs
+            } else {
+                0L
+            }
+
+        val pendingExpired =
+            hadPending &&
+                    pendingAgeMs >
+                    MAX_PENDING_AGE_MS
+
+        val vehicleEvidenceInsidePending =
+            hadPending &&
+                    pendingSinceElapsedMs > 0L &&
+                    movement
+                        .lastVehicleEvidenceElapsedMs >
+                    0L &&
+                    movement
+                        .lastVehicleEvidenceElapsedMs >=
+                    pendingSinceElapsedMs
+
+        /*
+         * Pending deltas are credited only when they were held
+         * for harmless warm-up / classification delay.
+         *
+         * Any pending interval touched by vehicle evidence is
+         * discarded.
+         */
+        val discardPending =
+            pendingContainsVehicleRisk ||
+                    pendingExpired ||
+                    vehicleEvidenceInsidePending
+
+        val acceptedPending =
+            if (discardPending) {
+                0
+            } else {
+                pendingSteps
+            }
+
+        val ignoredPending =
+            if (discardPending) {
+                pendingSteps
+            } else {
+                0
+            }
+
+        clearPending()
+
+        val acceptedDelta =
+            rawDelta +
+                    acceptedPending
+
+        val updatedSteps =
+            repository.addSteps(
+                acceptedDelta,
+            )
+
+        lastAcceptedDelta =
+            acceptedDelta
+
+        lastIgnoredDelta =
+            ignoredPending
+
+        lastStatus =
+            "Step tracking active"
+
+        listener.onStepsChanged(
+            updatedSteps,
+        )
+
+        listener.onStatusChanged(
+            lastStatus,
+        )
+
+        notifyDebug(
+            rawCounter =
+                rawCounter,
+
+            previousCounter =
+                previousCounter,
+
+            delta =
+                rawDelta,
+
+            reason =
+                when {
+
+                    ignoredPending > 0 -> {
+                        "ACCEPTED_CURRENT_PENDING_REJECTED"
+                    }
+
+                    acceptedPending > 0 -> {
+                        "ACCEPTED_WITH_PENDING"
+                    }
+
+                    else -> {
+                        "ACCEPTED"
+                    }
+                },
+
+            movement =
+                movement,
+        )
+    }
+
+    override fun onAccuracyChanged(
+        sensor: Sensor?,
+        accuracy: Int,
+    ) = Unit
+
+    private fun clearPending(
+        cancelResolutionJob: Boolean = true,
+    ) {
+
+        if (cancelResolutionJob) {
+
+            pendingResolutionJob
+                ?.cancel()
+
+            pendingResolutionJob =
+                null
+        }
+
+        pendingSteps =
+            0
+
+        pendingSinceElapsedMs =
+            0L
+
+        pendingContainsVehicleRisk =
+            false
+    }
+
+    private fun notifyDebug(
+        rawCounter: Float?,
+        previousCounter: Float?,
+        delta: Int,
+        reason: String,
+        movement: StepMovementContext?,
+    ) {
+
+        val sensor =
+            stepCounterSensor
+
+        val debugText =
+            buildString {
+
+                appendLine("DEBUG")
+                appendLine("Registered: $registered")
+
+                appendLine(
+                    "Sensor: ${
+                        sensor?.name
+                            ?: "none"
+                    }"
+                )
+
+                appendLine(
+                    "Vendor: ${
+                        sensor?.vendor
+                            ?: "none"
+                    }"
+                )
+
+                appendLine(
+                    "WakeUp: ${
+                        sensor?.isWakeUpSensor
+                            ?: false
+                    }"
+                )
+
+                appendLine(
+                    "Raw: ${
+                        rawCounter
+                            ?: "-"
+                    }"
+                )
+
+                appendLine(
+                    "Previous: ${
+                        previousCounter
+                            ?: "-"
+                    }"
+                )
+
+                appendLine("Delta: $delta")
+                appendLine("Accepted delta: $lastAcceptedDelta")
+                appendLine("Ignored delta: $lastIgnoredDelta")
+                appendLine("Pending: $pendingSteps")
+                appendLine("Reason: $reason")
+
+                movement?.let {
+
+                    appendLine(
+                        "Movement: ${it.decision}",
+                    )
+
+                    appendLine(
+                        "Movement reason: ${it.reason}",
+                    )
+
+                    appendLine(
+                        it.debugSummary,
+                    )
+                }
+            }
+
+        listener.onDebugInfoChanged(
+            debugText,
+        )
+    }
+
+    companion object {
+
+        /*
+         * Existing large-jump guard.
+         */
+        private const val MAX_SAFE_DELTA =
+            20_000
+
+        /*
+         * Pending quarantine is intentionally short.
+         */
+        private const val MAX_PENDING_AGE_MS =
+            45_000L
+
+        /*
+         * Safety cap for unverified steps.
+         */
+        private const val MAX_PENDING_STEPS =
+            250
+
+        private const val PENDING_RECHECK_INTERVAL_MS =
+            3_000L
+
+        private const val MIN_PENDING_VERIFICATION_MS =
+            12_000L
+
+
+    }
+}
+
+##################################################
+FILE: app/src/main/java/com/devzyden/pedodevandroid/ui/home/HomeViewModel.kt
+##################################################
+package com.devzyden.pedodevandroid.ui.home
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.devzyden.pedodevandroid.data.repository.StepRepository
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+class HomeViewModel(
+    application: Application,
+) : AndroidViewModel(
+    application,
+) {
+
+    private val repository =
+        StepRepository(
+            application,
+        )
+
+    private val _uiState =
+        MutableStateFlow(
+            HomeUiState(),
+        )
+
+    val uiState:
+            StateFlow<HomeUiState> =
+        _uiState.asStateFlow()
+
+    init {
+
+        observeTodaySteps()
+    }
+
+    fun initializeTracking() {
+
+        if (
+            !repository.isSupported()
+        ) {
+
+            _uiState.value =
+                _uiState.value.copy(
+                    sensorSupported =
+                        false,
+
+                    isTracking =
+                        false,
+
+                    statusMessage =
+                        "Step sensor unavailable",
+
+                    errorMessage =
+                        "This device does not provide a compatible step counter sensor.",
+                )
+
+            return
+        }
+
+        _uiState.value =
+            _uiState.value.copy(
+                isTracking =
+                    true,
+
+                sensorSupported =
+                    true,
+
+                statusMessage =
+                    "Waiting for the first reading",
+
+                errorMessage =
+                    null,
+            )
+    }
+
+    fun setTrackingStopped() {
+
+        _uiState.value =
+            _uiState.value.copy(
+                isTracking =
+                    false,
+
+                statusMessage =
+                    "Step tracking stopped",
+            )
+    }
+
+    private fun observeTodaySteps() {
+
+        viewModelScope.launch {
+
+            repository
+                .observeTodaySteps()
+                .collect {
+                        steps ->
+
+                    _uiState.value =
+                        _uiState.value.copy(
+                            steps =
+                                steps,
+
+                            lastUpdatedAt =
+                                System.currentTimeMillis(),
+
+                            statusMessage =
+                                when {
+
+                                    !_uiState
+                                        .value
+                                        .isTracking -> {
+                                        "Step tracking is not enabled"
+                                    }
+
+                                    steps == 0 -> {
+                                        "Waiting for the first reading"
+                                    }
+
+                                    else -> {
+                                        "Step tracking active"
+                                    }
+                                },
+                        )
+                }
+        }
+    }
+}
+
+##################################################
+FILE: app/src/main/java/com/devzyden/pedodevandroid/worker/StepRecoveryScheduler.kt
+##################################################
+package com.devzyden.pedodevandroid.worker
+
+import android.content.Context
+import androidx.work.BackoffPolicy
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import java.util.concurrent.TimeUnit
+
+object StepRecoveryScheduler {
+
+    private const val UNIQUE_PERIODIC_WORK =
+        "pedo_step_recovery_periodic"
+
+    private const val TAG_STEP_RECOVERY =
+        "step_recovery"
+
+    fun scheduleForTesting(
+        context: Context,
+    ) {
+        schedule(
+            context = context,
+            repeatInterval = 15,
+            unit = TimeUnit.MINUTES,
+        )
+    }
+
+    fun scheduleForProduction(
+        context: Context,
+    ) {
+        schedule(
+            context = context,
+            repeatInterval = 6,
+            unit = TimeUnit.HOURS,
+        )
+    }
+
+    private fun schedule(
+        context: Context,
+        repeatInterval: Long,
+        unit: TimeUnit,
+    ) {
+
+        val request =
+            PeriodicWorkRequestBuilder<StepRecoveryWorker>(
+                repeatInterval,
+                unit,
+            )
+                .addTag(TAG_STEP_RECOVERY)
+                .setBackoffCriteria(
+                    BackoffPolicy.EXPONENTIAL,
+                    30,
+                    TimeUnit.SECONDS,
+                )
+                .build()
+
+        WorkManager
+            .getInstance(context.applicationContext)
+            .enqueueUniquePeriodicWork(
+                UNIQUE_PERIODIC_WORK,
+                ExistingPeriodicWorkPolicy.KEEP,
+                request,
+            )
+    }
+
+    fun cancel(
+        context: Context,
+    ) {
+        WorkManager
+            .getInstance(context.applicationContext)
+            .cancelUniqueWork(
+                UNIQUE_PERIODIC_WORK,
+            )
+    }
+}
+
+##################################################
+FILE: app/src/main/java/com/devzyden/pedodevandroid/worker/StepRecoveryWorker.kt
+##################################################
+package com.devzyden.pedodevandroid.worker
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.util.Log
+import androidx.core.content.ContextCompat
+import androidx.work.Worker
+import androidx.work.WorkerParameters
+import com.devzyden.pedodevandroid.data.preference.TrackingPreference
+import com.devzyden.pedodevandroid.data.service.StepTrackingForegroundService
+
+class StepRecoveryWorker(
+    appContext: Context,
+    workerParams: WorkerParameters,
+) : Worker(
+    appContext,
+    workerParams,
+) {
+
+    override fun doWork(): Result {
+
+        Log.d(
+            TAG,
+            "Recovery worker started. attempt=$runAttemptCount",
+        )
+
+        val preference =
+            TrackingPreference(
+                applicationContext,
+            )
+
+        /*
+         * Never restart tracking after an intentional user stop.
+         */
+        if (
+            !preference.trackingEnabled
+        ) {
+
+            Log.d(
+                TAG,
+                "Recovery skipped: tracking disabled by user.",
+            )
+
+            return Result.success()
+        }
+
+        if (
+            !hasActivityRecognitionPermission()
+        ) {
+
+            Log.w(
+                TAG,
+                "Recovery skipped: ACTIVITY_RECOGNITION permission missing.",
+            )
+
+            return Result.success()
+        }
+
+        return try {
+
+            val serviceIntent =
+                Intent(
+                    applicationContext,
+                    StepTrackingForegroundService::class.java,
+                )
+
+            ContextCompat
+                .startForegroundService(
+                    applicationContext,
+                    serviceIntent,
+                )
+
+            Log.i(
+                TAG,
+                "StepTrackingForegroundService recovery requested.",
+            )
+
+            Result.success()
+
+        } catch (exception: SecurityException) {
+
+            Log.e(
+                TAG,
+                "Recovery blocked by security restriction.",
+                exception,
+            )
+
+            Result.success()
+
+        } catch (exception: IllegalStateException) {
+
+            Log.w(
+                TAG,
+                "Foreground service start currently not allowed.",
+                exception,
+            )
+
+            Result.success()
+
+        } catch (exception: Exception) {
+
+            Log.e(
+                TAG,
+                "Unexpected recovery failure. attempt=$runAttemptCount",
+                exception,
+            )
+
+            if (
+                runAttemptCount <
+                MAX_RETRY_ATTEMPTS
+            ) {
+                Result.retry()
+            } else {
+                Result.failure()
+            }
+        }
+    }
+
+    private fun hasActivityRecognitionPermission():
+            Boolean {
+
+        if (
+            Build.VERSION.SDK_INT <
+            Build.VERSION_CODES.Q
+        ) {
+            return true
+        }
+
+        return ContextCompat
+            .checkSelfPermission(
+                applicationContext,
+                Manifest.permission.ACTIVITY_RECOGNITION,
+            ) ==
+                PackageManager.PERMISSION_GRANTED
+    }
+
+    companion object {
+
+        private const val TAG =
+            "StepRecoveryWorker"
+
+        private const val MAX_RETRY_ATTEMPTS =
+            3
+    }
+}
+
+================ MODULE GRADLE =================
+FILE: app/build.gradle.kts
+plugins {
+    id("com.android.application")
+    id("com.google.devtools.ksp") version "2.3.10"
+}
+
+android {
+
+    namespace =
+        "com.devzyden.pedodevandroid"
+
+    compileSdk =
+        36
+
+    buildFeatures {
+        viewBinding =
+            true
+    }
+
+    defaultConfig {
+
+        applicationId =
+            "com.devzyden.pedodevandroid"
+
+        minSdk =
+            24
+
+        targetSdk =
+            36
+
+        versionCode =
+            1
+
+        versionName =
+            "1.0"
+
+        testInstrumentationRunner =
+            "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    buildTypes {
+
+        release {
+
+            isMinifyEnabled =
+                false
+
+            proguardFiles(
+                getDefaultProguardFile(
+                    "proguard-android-optimize.txt",
+                ),
+                "proguard-rules.pro",
+            )
+        }
+    }
+
+    compileOptions {
+
+        sourceCompatibility =
+            JavaVersion.VERSION_11
+
+        targetCompatibility =
+            JavaVersion.VERSION_11
+    }
+}
+
+dependencies {
+
+    implementation(
+        libs.androidx.core.ktx,
+    )
+
+    implementation(
+        libs.androidx.appcompat,
+    )
+
+    implementation(
+        libs.material,
+    )
+
+    implementation(
+        libs.androidx.activity,
+    )
+
+    implementation(
+        libs.androidx.constraintlayout,
+    )
+
+    // Lifecycle
+    implementation(
+        "androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.2",
+    )
+
+    implementation(
+        "androidx.lifecycle:lifecycle-runtime-ktx:2.9.2",
+    )
+
+    /*
+     * Activity Recognition:
+     * - Transition API
+     * - Sampling API
+     */
+    implementation(
+        "com.google.android.gms:play-services-location:21.3.0",
+    )
+
+    /*
+     * Keep for now if any existing recording code still imports
+     * Google Fitness APIs.
+     *
+     * After this vehicle test:
+     * Find in Files -> "com.google.android.gms.fitness"
+     * and remove this dependency if there are zero usages.
+     */
+    implementation(
+        "com.google.android.gms:play-services-fitness:21.3.0",
+    )
+
+    // DataStore
+    implementation(
+        "androidx.datastore:datastore-preferences:1.1.7",
+    )
+
+    // WorkManager
+    implementation(
+        "androidx.work:work-runtime-ktx:2.10.2",
+    )
+
+    // Room
+    val roomVersion =
+        "2.8.4"
+
+    implementation(
+        "androidx.room:room-runtime:$roomVersion",
+    )
+
+    implementation(
+        "androidx.room:room-ktx:$roomVersion",
+    )
+
+    ksp(
+        "androidx.room:room-compiler:$roomVersion",
+    )
+
+    testImplementation(
+        libs.junit,
+    )
+
+    androidTestImplementation(
+        libs.androidx.junit,
+    )
+
+    androidTestImplementation(
+        libs.androidx.espresso.core,
+    )
+}
