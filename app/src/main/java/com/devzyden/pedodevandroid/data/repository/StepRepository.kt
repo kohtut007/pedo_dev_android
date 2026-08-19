@@ -45,10 +45,21 @@ class StepRepository(
             .observeDay(
                 today(),
             )
-            .map { entity ->
+            .map {
 
-                entity?.stepCount
-                    ?: 0
+                /*
+                 * Do not trust the date captured when this long-lived
+                 * Flow was first created.
+                 *
+                 * A foreground service can survive across midnight.
+                 * Re-read the actual current day's persisted count on
+                 * every Room invalidation.
+                 */
+                dailyStepDao
+                    .getStepCount(
+                        today(),
+                    )
+                    .coerceAtLeast(0)
             }
     }
 
