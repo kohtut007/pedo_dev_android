@@ -96,6 +96,10 @@ class StepSensorTracker(
     private var firstReadingPending =
         true
 
+    @Volatile
+    private var settlingUntilElapsedMs =
+        0L
+
     private var sensorCallbackCount =
         0L
 
@@ -123,7 +127,12 @@ class StepSensorTracker(
 
     fun start(): Boolean {
 
-        if (started) {
+        if (
+            !StepRegisterSettling
+                .shouldAttemptRegistration(
+                    started,
+                )
+        ) {
             return registered
         }
 
@@ -159,6 +168,11 @@ class StepSensorTracker(
 
         firstReadingPending =
             true
+
+        settlingUntilElapsedMs =
+            SystemClock.elapsedRealtime() +
+                    StepRegisterSettling
+                        .POST_REGISTER_SETTLING_MS
 
         sensorCallbackCount =
             0L
@@ -369,6 +383,16 @@ class StepSensorTracker(
         lastRawCounter =
             currentCounter
 
+        val inSettlingWindow =
+            StepRegisterSettling.isSettling(
+                isFirstReading =
+                    isFirstReadingAfterStart,
+                nowElapsedMs =
+                    observedElapsedRealtimeMs,
+                settlingUntilElapsedMs =
+                    settlingUntilElapsedMs,
+            )
+
         val decision =
             StepRecoveryPolicy.evaluate(
                 state = state,
@@ -377,7 +401,7 @@ class StepSensorTracker(
                 currentElapsedRealtimeMs =
                     observedElapsedRealtimeMs,
                 maximumDelta =
-                    if (isFirstReadingAfterStart) {
+                    if (inSettlingWindow) {
                         MAX_RECOVERABLE_DELTA
                     } else {
                         MAX_SAFE_DELTA
@@ -661,19 +685,14 @@ class StepSensorTracker(
                     previousCounter
                         ?: currentCounter
 
-                if (isFirstReadingAfterStart) {
+                /*
+                 * First post-register reading and a short settling
+                 * window only consume the cumulative hardware counter.
+                 * They must never write Room or inflate the UI total.
+                 */
+                if (inSettlingWindow) {
 
-                    counterStateStore
-                        .recordRecoveredDelta(
-                            value = currentCounter,
-                            date = currentDate,
-                            observedAtEpochMs =
-                                observedAtEpochMs,
-                            observedElapsedRealtimeMs =
-                                observedElapsedRealtimeMs,
-                            recoveredDelta =
-                                decision.rawDelta,
-                        )
+                    recordObservation()
 
                     clearPending()
 
@@ -684,23 +703,27 @@ class StepSensorTracker(
                         0
 
                     lastRecoveredUnvalidatedDelta =
-                        decision.rawDelta
+                        0
 
                     lastStatus =
-                        "Recovered ${decision.rawDelta} unvalidated steps"
+                        "Waiting for movement"
 
                     listener.onStatusChanged(
                         lastStatus,
                     )
 
-                    val storedToday =
-                        repository.getTodaySteps()
+                    val reason =
+                        if (isFirstReadingAfterStart) {
+                            "REGISTER_BASELINE_CONSUMED"
+                        } else {
+                            "REGISTER_SETTLING_CONSUMED"
+                        }
 
                     notifyDebug(
                         rawCounter = currentCounter,
                         previousCounter = knownPreviousCounter,
                         delta = decision.rawDelta,
-                        reason = "RECOVERY_SAME_DAY_UNVALIDATED",
+                        reason = reason,
                         movement = movementContext(),
                     )
 
@@ -708,9 +731,10 @@ class StepSensorTracker(
                         previousCounter = knownPreviousCounter,
                         currentCounter = currentCounter,
                         rawDelta = decision.rawDelta,
-                        storedToday = storedToday,
-                        recoveredDelta = decision.rawDelta,
-                        reason = "RECOVERY_SAME_DAY_UNVALIDATED",
+                        storedToday =
+                            repository.getTodaySteps(),
+                        recoveredDelta = 0,
+                        reason = reason,
                         sameDay = true,
                         possibleSensorReset = false,
                     )
@@ -1102,39 +1126,28 @@ class StepSensorTracker(
          * throw away the whole pending batch.
          */
         if (
-            movement.decision ==
-            StepMovementDecision.REJECT
-        ) {
-
-            rejectPendingSteps(
-                reason =
-                    "PENDING_VEHICLE_REJECTED",
-
-                movement =
-                    movement,
+            StepPendingPolicy.shouldDiscardPending(
+                movementDecision =
+                    movement.decision,
+                pendingContainsVehicleRisk =
+                    pendingContainsVehicleRisk,
+                vehicleEvidenceInsidePending =
+                    vehicleEvidenceInsidePending,
+                pendingExpired =
+                    false,
             )
-
-            return false
-        }
-
-        /*
-         * Pending window overlapped vehicle evidence.
-         *
-         * Even if Activity Recognition later becomes ACCEPT,
-         * don't reward this ambiguous batch.
-         */
-        if (
-            movement.decision ==
-            StepMovementDecision.ACCEPT &&
-            (
-                    pendingContainsVehicleRisk ||
-                            vehicleEvidenceInsidePending
-                    )
         ) {
 
             rejectPendingSteps(
                 reason =
-                    "PENDING_VEHICLE_RISK_REJECTED",
+                    if (
+                        movement.decision ==
+                        StepMovementDecision.REJECT
+                    ) {
+                        "PENDING_VEHICLE_REJECTED"
+                    } else {
+                        "PENDING_VEHICLE_RISK_REJECTED"
+                    },
 
                 movement =
                     movement,

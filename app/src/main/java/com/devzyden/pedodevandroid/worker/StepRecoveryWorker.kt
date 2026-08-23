@@ -94,11 +94,18 @@ class StepRecoveryWorker(
 
             Log.w(
                 TAG,
-                "Foreground service start currently not allowed.",
+                "Foreground service start currently not allowed. attempt=$runAttemptCount",
                 exception,
             )
 
-            Result.success()
+            if (
+                runAttemptCount <
+                MAX_RETRY_ATTEMPTS
+            ) {
+                Result.retry()
+            } else {
+                Result.failure()
+            }
 
         } catch (exception: Exception) {
 

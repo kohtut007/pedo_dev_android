@@ -40,6 +40,15 @@ abstract class PedoDatabase :
                                 PedoDatabase::class.java,
                                 DATABASE_NAME,
                             )
+                            /*
+                             * StepTrackingForegroundService runs in the
+                             * :step_tracking process while the UI runs in
+                             * the default process. Without this, writes
+                             * made by the service's Room instance never
+                             * invalidate the UI process's observeTodaySteps()
+                             * Flow, so the live step count can go stale.
+                             */
+                            .enableMultiInstanceInvalidation()
                             .build()
                             .also {
                                 INSTANCE = it
