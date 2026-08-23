@@ -1,0 +1,74 @@
+From 8d42032907d966709d9325079ebc98af2d5ec398 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 23 Aug 2026 13:06:27 +0000
+Subject: [PATCH] fix: enable cross-process Room invalidation and retry FGS
+ recovery
+
+Phase A (highest-confidence fixes only):
+
+- PedoDatabase: enable Room multi-instance invalidation so writes made
+  by StepTrackingForegroundService's :step_tracking process invalidate
+  the default process's observeTodaySteps() Flow. Previously the live
+  UI only refreshed on the next foreground transition (repeatOnLifecycle
+  re-query), not while the app stayed open during a walk.
+
+- StepRecoveryWorker: IllegalStateException from startForegroundService()
+  (background FGS start disallowed by the OS) now follows the same
+  bounded retry/backoff path already used for unexpected exceptions,
+  instead of silently giving up for the rest of the periodic interval.
+
+Co-Authored-By: Claude Sonnet 5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01XqUvzdCPihszHsopPyn8mM
+---
+ .../pedodevandroid/data/local/PedoDatabase.kt         |  9 +++++++++
+ .../pedodevandroid/worker/StepRecoveryWorker.kt       | 11 +++++++++--
+ 2 files changed, 18 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/main/java/com/devzyden/pedodevandroid/data/local/PedoDatabase.kt b/app/src/main/java/com/devzyden/pedodevandroid/data/local/PedoDatabase.kt
+index b5f96dd..5bc7e95 100644
+--- a/app/src/main/java/com/devzyden/pedodevandroid/data/local/PedoDatabase.kt
++++ b/app/src/main/java/com/devzyden/pedodevandroid/data/local/PedoDatabase.kt
+@@ -40,6 +40,15 @@ abstract class PedoDatabase :
+                                 PedoDatabase::class.java,
+                                 DATABASE_NAME,
+                             )
++                            /*
++                             * StepTrackingForegroundService runs in the
++                             * :step_tracking process while the UI runs in
++                             * the default process. Without this, writes
++                             * made by the service's Room instance never
++                             * invalidate the UI process's observeTodaySteps()
++                             * Flow, so the live step count can go stale.
++                             */
++                            .enableMultiInstanceInvalidation()
+                             .build()
+                             .also {
+                                 INSTANCE = it
+diff --git a/app/src/main/java/com/devzyden/pedodevandroid/worker/StepRecoveryWorker.kt b/app/src/main/java/com/devzyden/pedodevandroid/worker/StepRecoveryWorker.kt
+index 6e9ccaa..9f78d83 100644
+--- a/app/src/main/java/com/devzyden/pedodevandroid/worker/StepRecoveryWorker.kt
++++ b/app/src/main/java/com/devzyden/pedodevandroid/worker/StepRecoveryWorker.kt
+@@ -94,11 +94,18 @@ class StepRecoveryWorker(
+ 
+             Log.w(
+                 TAG,
+-                "Foreground service start currently not allowed.",
++                "Foreground service start currently not allowed. attempt=$runAttemptCount",
+                 exception,
+             )
+ 
+-            Result.success()
++            if (
++                runAttemptCount <
++                MAX_RETRY_ATTEMPTS
++            ) {
++                Result.retry()
++            } else {
++                Result.failure()
++            }
+ 
+         } catch (exception: Exception) {
+ 
+-- 
+2.43.0
+
