@@ -304,57 +304,6 @@ class VehicleActivityFilter(
             val now =
                 SystemClock.elapsedRealtime()
 
-            if (
-                !started ||
-                !recognitionAvailable
-            ) {
-
-                return StepMovementContext(
-                    decision =
-                        StepMovementDecision.ACCEPT,
-
-                    reason =
-                        "ACTIVITY_RECOGNITION_UNAVAILABLE",
-
-                    vehicleRisk =
-                        false,
-
-                    lastVehicleEvidenceElapsedMs =
-                        lastVehicleEvidenceElapsedMs,
-
-                    debugSummary =
-                        buildDebugSummaryLocked(),
-                )
-            }
-
-            val transitionBlocked =
-                transitionVehicleActive ||
-                        transitionBicycleActive
-
-            if (transitionBlocked) {
-
-                return StepMovementContext(
-                    decision =
-                        StepMovementDecision.REJECT,
-
-                    reason =
-                        if (transitionVehicleActive) {
-                            "TRANSITION_IN_VEHICLE"
-                        } else {
-                            "TRANSITION_ON_BICYCLE"
-                        },
-
-                    vehicleRisk =
-                        true,
-
-                    lastVehicleEvidenceElapsedMs =
-                        lastVehicleEvidenceElapsedMs,
-
-                    debugSummary =
-                        buildDebugSummaryLocked(),
-                )
-            }
-
             /*
              * Sampling-only block should not remain forever if
              * Google Play Services stops delivering classifications.
@@ -386,124 +335,54 @@ class VehicleActivityFilter(
                     0L
             }
 
-            if (samplingVehicleBlocked) {
+            val evaluated =
+                evaluateMovement(
+                    started =
+                        started,
 
-                return StepMovementContext(
-                    decision =
-                        StepMovementDecision.REJECT,
+                    recognitionAvailable =
+                        recognitionAvailable,
 
-                    reason =
-                        "SAMPLING_VEHICLE_CONFIRMED",
+                    transitionVehicleActive =
+                        transitionVehicleActive,
 
-                    vehicleRisk =
-                        true,
+                    transitionBicycleActive =
+                        transitionBicycleActive,
 
-                    lastVehicleEvidenceElapsedMs =
-                        lastVehicleEvidenceElapsedMs,
+                    samplingVehicleBlocked =
+                        samplingVehicleBlocked,
 
-                    debugSummary =
-                        buildDebugSummaryLocked(),
+                    unresolvedVehicleEvidenceElapsedMs =
+                        unresolvedVehicleEvidenceElapsedMs,
+
+                    lastSamplingResultElapsedMs =
+                        lastSamplingResultElapsedMs,
+
+                    lastOnFootConfidence =
+                        lastOnFootConfidence,
+
+                    lastVehicleConfidence =
+                        lastVehicleConfidence,
+
+                    startedAtElapsedMs =
+                        startedAtElapsedMs,
+
+                    nowElapsedMs =
+                        now,
+
+                    samplingRequestActive =
+                        samplingRequestActive,
                 )
-            }
-
-            val unresolvedVehicleRisk =
-                unresolvedVehicleEvidenceElapsedMs > 0L &&
-                        now -
-                        unresolvedVehicleEvidenceElapsedMs <=
-                        UNCERTAIN_VEHICLE_HOLD_MS
-
-            if (unresolvedVehicleRisk) {
-
-                /*
-                 * Negative-only vehicle filtering.
-                 *
-                 * TYPE_STEP_COUNTER remains the sole positive step source.
-                 *
-                 * Activity Recognition may reject steps only when vehicle or
-                 * bicycle movement has already been confirmed by the checks above.
-                 *
-                 * Unknown, warming-up, delayed, or inconclusive Activity Recognition
-                 * must never block genuine hardware step-counter deltas.
-                 */
-                return StepMovementContext(
-                    decision =
-                        StepMovementDecision.ACCEPT,
-
-                    reason =
-                        "NO_CONFIRMED_VEHICLE_EVIDENCE",
-
-                    vehicleRisk =
-                        false,
-
-                    lastVehicleEvidenceElapsedMs =
-                        lastVehicleEvidenceElapsedMs,
-
-                    debugSummary =
-                        buildDebugSummaryLocked(),
-                )
-            }
-
-            val samplingFresh =
-                lastSamplingResultElapsedMs > 0L &&
-                        now -
-                        lastSamplingResultElapsedMs <=
-                        SAMPLING_RESULT_FRESH_MS
-
-            val strongPedestrian =
-                samplingFresh &&
-                        lastOnFootConfidence >=
-                        STRONG_ON_FOOT_CONFIDENCE &&
-                        lastVehicleConfidence <
-                        MODERATE_VEHICLE_CONFIDENCE
-
-            /*
-             * Give Activity Recognition a short warm-up after
-             * foreground tracking begins.
-             *
-             * If strong pedestrian evidence already arrived,
-             * there is no reason to delay genuine walking.
-             */
-            val stillWarmingUp =
-                now -
-                        startedAtElapsedMs <
-                        INITIAL_CLASSIFICATION_WARMUP_MS
-
-            if (
-                stillWarmingUp &&
-                !strongPedestrian
-            ) {
-
-                return StepMovementContext(
-                    decision =
-                        StepMovementDecision.HOLD,
-
-                    reason =
-                        "ACTIVITY_RECOGNITION_WARMUP",
-
-                    vehicleRisk =
-                        false,
-
-                    lastVehicleEvidenceElapsedMs =
-                        lastVehicleEvidenceElapsedMs,
-
-                    debugSummary =
-                        buildDebugSummaryLocked(),
-                )
-            }
 
             return StepMovementContext(
                 decision =
-                    StepMovementDecision.ACCEPT,
+                    evaluated.decision,
 
                 reason =
-                    if (strongPedestrian) {
-                        "PEDESTRIAN_EVIDENCE"
-                    } else {
-                        "NO_VEHICLE_EVIDENCE"
-                    },
+                    evaluated.reason,
 
                 vehicleRisk =
-                    false,
+                    evaluated.vehicleRisk,
 
                 lastVehicleEvidenceElapsedMs =
                     lastVehicleEvidenceElapsedMs,
@@ -1355,5 +1234,192 @@ class VehicleActivityFilter(
          */
         private const val SAMPLING_BLOCK_STALE_MS =
             180_000L
+
+        /**
+         * Pure movement decision used by snapshot() and unit tests.
+         *
+         * Does not credit steps. TYPE_STEP_COUNTER remains the
+         * only production step source.
+         */
+        internal fun evaluateMovement(
+            started: Boolean,
+            recognitionAvailable: Boolean,
+            transitionVehicleActive: Boolean,
+            transitionBicycleActive: Boolean,
+            samplingVehicleBlocked: Boolean,
+            unresolvedVehicleEvidenceElapsedMs: Long,
+            lastSamplingResultElapsedMs: Long,
+            lastOnFootConfidence: Int,
+            lastVehicleConfidence: Int,
+            startedAtElapsedMs: Long,
+            nowElapsedMs: Long,
+            samplingRequestActive: Boolean,
+        ): VehicleMovementEvaluation {
+
+            if (
+                !started ||
+                !recognitionAvailable
+            ) {
+
+                return VehicleMovementEvaluation(
+                    decision =
+                        StepMovementDecision.ACCEPT,
+
+                    reason =
+                        "ACTIVITY_RECOGNITION_UNAVAILABLE",
+
+                    vehicleRisk =
+                        false,
+                )
+            }
+
+            if (transitionVehicleActive) {
+
+                return VehicleMovementEvaluation(
+                    decision =
+                        StepMovementDecision.REJECT,
+
+                    reason =
+                        "TRANSITION_IN_VEHICLE",
+
+                    vehicleRisk =
+                        true,
+                )
+            }
+
+            if (transitionBicycleActive) {
+
+                return VehicleMovementEvaluation(
+                    decision =
+                        StepMovementDecision.REJECT,
+
+                    reason =
+                        "TRANSITION_ON_BICYCLE",
+
+                    vehicleRisk =
+                        true,
+                )
+            }
+
+            if (samplingVehicleBlocked) {
+
+                return VehicleMovementEvaluation(
+                    decision =
+                        StepMovementDecision.REJECT,
+
+                    reason =
+                        "SAMPLING_VEHICLE_CONFIRMED",
+
+                    vehicleRisk =
+                        true,
+                )
+            }
+
+            val unresolvedVehicleRisk =
+                unresolvedVehicleEvidenceElapsedMs > 0L &&
+                        nowElapsedMs -
+                        unresolvedVehicleEvidenceElapsedMs <=
+                        UNCERTAIN_VEHICLE_HOLD_MS
+
+            if (unresolvedVehicleRisk) {
+
+                return VehicleMovementEvaluation(
+                    decision =
+                        StepMovementDecision.HOLD,
+
+                    reason =
+                        "VEHICLE_EVIDENCE_PENDING",
+
+                    vehicleRisk =
+                        true,
+                )
+            }
+
+            val samplingFresh =
+                lastSamplingResultElapsedMs > 0L &&
+                        nowElapsedMs -
+                        lastSamplingResultElapsedMs <=
+                        SAMPLING_RESULT_FRESH_MS
+
+            val strongPedestrian =
+                samplingFresh &&
+                        lastOnFootConfidence >=
+                        STRONG_ON_FOOT_CONFIDENCE &&
+                        lastVehicleConfidence <
+                        MODERATE_VEHICLE_CONFIDENCE
+
+            val stillWarmingUp =
+                nowElapsedMs -
+                        startedAtElapsedMs <
+                        INITIAL_CLASSIFICATION_WARMUP_MS
+
+            if (
+                stillWarmingUp &&
+                !strongPedestrian
+            ) {
+
+                return VehicleMovementEvaluation(
+                    decision =
+                        StepMovementDecision.HOLD,
+
+                    reason =
+                        "ACTIVITY_RECOGNITION_WARMUP",
+
+                    vehicleRisk =
+                        false,
+                )
+            }
+
+            /*
+             * Tracking often starts while the user is already in a
+             * vehicle. Wait for the first sampling result before
+             * treating hardware deltas as walking.
+             *
+             * Bound the wait so missing Activity Recognition cannot
+             * permanently block genuine walking.
+             */
+            val awaitingFirstSample =
+                samplingRequestActive &&
+                        lastSamplingResultElapsedMs == 0L &&
+                        nowElapsedMs -
+                        startedAtElapsedMs <
+                        INITIAL_CLASSIFICATION_WARMUP_MS +
+                        SAMPLING_RESULT_FRESH_MS
+
+            if (awaitingFirstSample) {
+
+                return VehicleMovementEvaluation(
+                    decision =
+                        StepMovementDecision.HOLD,
+
+                    reason =
+                        "NO_VEHICLE_EVIDENCE",
+
+                    vehicleRisk =
+                        false,
+                )
+            }
+
+            return VehicleMovementEvaluation(
+                decision =
+                    StepMovementDecision.ACCEPT,
+
+                reason =
+                    if (strongPedestrian) {
+                        "PEDESTRIAN_EVIDENCE"
+                    } else {
+                        "NO_VEHICLE_EVIDENCE"
+                    },
+
+                vehicleRisk =
+                    false,
+            )
+        }
     }
 }
+
+internal data class VehicleMovementEvaluation(
+    val decision: StepMovementDecision,
+    val reason: String,
+    val vehicleRisk: Boolean,
+)
