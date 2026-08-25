@@ -26,7 +26,7 @@ import com.google.android.gms.location.DetectedActivity
 /**
  * Vehicle-only negative filter.
  *
- * TYPE_STEP_COUNTER remains the ONLY source of step counts.
+ * TYPE_STEP_COUNTER remains the ONLY source of actual step counts.
  *
  * This class never creates steps.
  *
@@ -34,14 +34,19 @@ import com.google.android.gms.location.DetectedActivity
  *
  * 1. Activity Transition API
  *    - Primary / sticky source for IN_VEHICLE and ON_BICYCLE.
- *    - Vehicle state stays blocked until the corresponding EXIT.
  *
  * 2. Activity Sampling API
  *    - Secondary evidence.
- *    - Helps when tracking starts while the user is already inside a car.
- *    - Helps detect vehicle state before a transition callback arrives.
+ *    - Detects vehicle movement when tracking starts inside a vehicle.
+ *    - Provides pedestrian evidence for recovering stale transition state.
  *
- * 3. WALKING / ON_FOOT never directly generates steps.
+ * 3. WALKING / ON_FOOT / RUNNING never generate steps.
+ *
+ * 4. VehicleActivityFilter can only:
+ *    - ACCEPT
+ *    - HOLD
+ *    - REJECT
+ *      hardware-generated step deltas.
  */
 class VehicleActivityFilter(
     context: Context,
@@ -72,7 +77,7 @@ class VehicleActivityFilter(
         0L
 
     /*
-     * Authoritative Transition API states.
+     * Primary / authoritative Transition API state.
      */
     private var transitionVehicleActive =
         false
@@ -81,7 +86,21 @@ class VehicleActivityFilter(
         false
 
     /*
-     * Sampling API provisional vehicle state.
+     * Time when the current Activity Transition vehicle candidate
+     * became active. Transition ENTER is not permanent proof of
+     * vehicle movement by itself.
+     */
+    private var transitionCandidateStartedAtElapsedMs =
+        0L
+
+    private var consecutiveNonVehicleTransitionSamples =
+        0
+
+    private var lastNonVehicleTransitionSampleElapsedMs =
+        0L
+
+    /*
+     * Secondary Sampling API vehicle state.
      */
     private var samplingVehicleBlocked =
         false
@@ -101,24 +120,33 @@ class VehicleActivityFilter(
     /*
      * Historical vehicle evidence.
      *
-     * Do not reset this when leaving a vehicle.
-     * StepSensorTracker uses this timestamp to invalidate pending
-     * steps that overlapped vehicle evidence.
+     * This is intentionally not cleared by a normal vehicle EXIT.
+     *
+     * StepSensorTracker can use this timestamp to determine whether
+     * a pending step batch overlapped vehicle evidence.
      */
     private var lastVehicleEvidenceElapsedMs =
         0L
 
     /*
-     * Current unresolved evidence.
+     * Current unresolved vehicle evidence.
      *
-     * Unlike lastVehicleEvidenceElapsedMs this CAN be cleared
-     * after an authoritative EXIT or sufficiently strong
-     * pedestrian evidence.
+     * Unlike lastVehicleEvidenceElapsedMs, this can be cleared when
+     * the movement context becomes safe again.
      */
     private var unresolvedVehicleEvidenceElapsedMs =
         0L
 
     private var lastSamplingResultElapsedMs =
+        0L
+
+    /*
+     * Recovery state for stale/stuck Transition IN_VEHICLE.
+     *
+     * A sustained sequence of strong pedestrian observations can
+     * clear a stale transition state.
+     */
+    private var sustainedOnFootSinceElapsedMs =
         0L
 
     @Volatile
@@ -144,7 +172,7 @@ class VehicleActivityFilter(
         false
 
     /**
-     * Compatibility property for any existing debug/UI code.
+     * Compatibility property for existing code.
      */
     val isVehicleMovement: Boolean
         get() =
@@ -185,8 +213,11 @@ class VehicleActivityFilter(
 
             resetRecognitionStateLocked()
 
-            started = true
-            recognitionAvailable = true
+            started =
+                true
+
+            recognitionAvailable =
+                true
 
             startedAtElapsedMs =
                 SystemClock.elapsedRealtime()
@@ -305,15 +336,29 @@ class VehicleActivityFilter(
                 SystemClock.elapsedRealtime()
 
             /*
-             * Sampling-only block should not remain forever if
-             * Google Play Services stops delivering classifications.
+             * Safety fallback:
              *
-             * An active Transition block above never expires here.
+             * If a strong ON_FOOT sample has already accumulated
+             * enough recovery evidence, evaluate it here too.
+             *
+             * Primary recovery also happens directly inside
+             * processSamplingActivities().
+             */
+            updateTransitionRecoveryLocked(
+                nowElapsedMs = now,
+            )
+
+            /*
+             * Sampling-only vehicle block should not remain forever
+             * if Activity Recognition stops delivering results.
+             *
+             * An active Transition vehicle state is handled separately.
              */
             if (
                 samplingVehicleBlocked &&
                 lastVehicleEvidenceElapsedMs > 0L &&
-                now - lastVehicleEvidenceElapsedMs >
+                now -
+                lastVehicleEvidenceElapsedMs >
                 SAMPLING_BLOCK_STALE_MS
             ) {
 
@@ -332,6 +377,9 @@ class VehicleActivityFilter(
                     0
 
                 unresolvedVehicleEvidenceElapsedMs =
+                    0L
+
+                sustainedOnFootSinceElapsedMs =
                     0L
             }
 
@@ -393,6 +441,215 @@ class VehicleActivityFilter(
         }
     }
 
+    /**
+     * Attempts to recover a stale Transition vehicle state.
+     *
+     * IMPORTANT:
+     * This function does not create steps.
+     *
+     * It only changes movement classification from vehicle-blocked
+     * back to normal movement after sufficiently strong pedestrian
+     * evidence.
+     */
+    private fun updateTransitionRecoveryLocked(
+        nowElapsedMs: Long,
+    ) {
+
+        /*
+         * Nothing to recover when there is no active vehicle/bicycle
+         * transition.
+         */
+        if (
+            !transitionVehicleActive &&
+            !transitionBicycleActive
+        ) {
+
+            sustainedOnFootSinceElapsedMs =
+                0L
+
+            return
+        }
+
+        /*
+         * Only strong pedestrian evidence can recover from a sticky
+         * vehicle transition.
+         */
+        if (
+            lastOnFootConfidence <
+            STRONG_ON_FOOT_CONFIDENCE
+        ) {
+            return
+        }
+
+        val lastOnFootSampleElapsedMs =
+            lastOnFootCandidateAtElapsedMs
+
+        if (
+            lastOnFootSampleElapsedMs <= 0L
+        ) {
+            return
+        }
+
+        /*
+         * Do not treat very old pedestrian evidence as continuous walking.
+         */
+        val continuityGapMs =
+            nowElapsedMs -
+                    lastOnFootSampleElapsedMs
+
+        if (
+            continuityGapMs >
+            ON_FOOT_CONTINUITY_GAP_MS
+        ) {
+
+            sustainedOnFootSinceElapsedMs =
+                lastOnFootSampleElapsedMs
+
+            consecutiveOnFootSamples =
+                1
+
+            Log.d(
+                TAG,
+                "Pedestrian recovery continuity restarted. " +
+                        "gapMs=$continuityGapMs",
+            )
+
+            return
+        }
+
+        /*
+         * Start the sustained pedestrian interval when the first
+         * valid ON_FOOT sample arrives.
+         */
+        if (
+            sustainedOnFootSinceElapsedMs <= 0L
+        ) {
+
+            sustainedOnFootSinceElapsedMs =
+                lastOnFootSampleElapsedMs
+        }
+
+        val sustainedOnFootDurationMs =
+            nowElapsedMs -
+                    sustainedOnFootSinceElapsedMs
+
+        val vehicleEvidenceAgeMs =
+            if (
+                lastVehicleEvidenceElapsedMs > 0L
+            ) {
+                nowElapsedMs -
+                        lastVehicleEvidenceElapsedMs
+            } else {
+                Long.MAX_VALUE
+            }
+
+        /*
+         * Recent vehicle evidence still wins for a short safety window.
+         *
+         * This prevents one early ON_FOOT classification from
+         * immediately cancelling a genuine IN_VEHICLE transition.
+         */
+        if (
+            vehicleEvidenceAgeMs <
+            MIN_TIME_AFTER_VEHICLE_EVIDENCE_MS
+        ) {
+
+            Log.d(
+                TAG,
+                "Transition recovery waiting for vehicle evidence age. " +
+                        "vehicleAgeMs=$vehicleEvidenceAgeMs " +
+                        "requiredMs=$MIN_TIME_AFTER_VEHICLE_EVIDENCE_MS",
+            )
+
+            return
+        }
+
+        /*
+         * Require multiple strong pedestrian observations.
+         */
+        if (
+            consecutiveOnFootSamples <
+            REQUIRED_ON_FOOT_SAMPLES_FOR_RECOVERY
+        ) {
+
+            Log.d(
+                TAG,
+                "Transition recovery waiting for pedestrian samples. " +
+                        "samples=$consecutiveOnFootSamples " +
+                        "required=$REQUIRED_ON_FOOT_SAMPLES_FOR_RECOVERY",
+            )
+
+            return
+        }
+
+        /*
+         * Require a short but real sustained walking period.
+         *
+         * This is deliberately 20 seconds instead of 90 seconds.
+         */
+        if (
+            sustainedOnFootDurationMs <
+            SUSTAINED_ON_FOOT_DURATION_MS
+        ) {
+
+            Log.d(
+                TAG,
+                "Transition recovery pending pedestrian duration. " +
+                        "samples=$consecutiveOnFootSamples " +
+                        "durationMs=$sustainedOnFootDurationMs " +
+                        "requiredMs=$SUSTAINED_ON_FOOT_DURATION_MS " +
+                        "vehicleAgeMs=$vehicleEvidenceAgeMs",
+            )
+
+            return
+        }
+
+        /*
+         * Genuine walking has now been sufficiently established.
+         *
+         * Release both the transition and sampling vehicle blocks.
+         */
+        Log.i(
+            TAG,
+            "Transition vehicle block CLEARED by pedestrian evidence. " +
+                    "samples=$consecutiveOnFootSamples " +
+                    "durationMs=$sustainedOnFootDurationMs " +
+                    "vehicleAgeMs=$vehicleEvidenceAgeMs",
+        )
+
+        transitionVehicleActive =
+            false
+
+        transitionBicycleActive =
+            false
+
+        sustainedOnFootSinceElapsedMs =
+            0L
+
+        samplingVehicleBlocked =
+            false
+
+        consecutiveVehicleSamples =
+            0
+
+        consecutiveOnFootSamples =
+            0
+
+        lastVehicleCandidateAtElapsedMs =
+            0L
+
+        unresolvedVehicleEvidenceElapsedMs =
+            0L
+
+        /*
+         * IMPORTANT:
+         *
+         * Keep lastVehicleEvidenceElapsedMs as historical evidence.
+         * StepSensorTracker uses it to protect pending deltas that
+         * overlapped vehicle movement.
+         */
+    }
+
     private fun registerReceiver() {
 
         if (receiver != null) {
@@ -410,12 +667,14 @@ class VehicleActivityFilter(
                     when (intent.action) {
 
                         ACTION_TRANSITION_UPDATE -> {
+
                             processTransitionIntent(
                                 intent,
                             )
                         }
 
                         ACTION_SAMPLING_UPDATE -> {
+
                             processSamplingIntent(
                                 intent,
                             )
@@ -625,9 +884,23 @@ class VehicleActivityFilter(
                                     transitionVehicleActive =
                                         true
 
-                                    markVehicleEvidenceLocked(
-                                        now,
-                                    )
+                                    transitionCandidateStartedAtElapsedMs =
+                                        now
+
+                                    consecutiveNonVehicleTransitionSamples =
+                                        0
+
+                                    lastNonVehicleTransitionSampleElapsedMs =
+                                        0L
+
+                                    sustainedOnFootSinceElapsedMs =
+                                        0L
+
+                                    consecutiveOnFootSamples =
+                                        0
+
+                                    lastOnFootCandidateAtElapsedMs =
+                                        0L
 
                                     Log.i(
                                         TAG,
@@ -640,6 +913,18 @@ class VehicleActivityFilter(
 
                                     transitionVehicleActive =
                                         false
+
+                                    transitionCandidateStartedAtElapsedMs =
+                                        0L
+
+                                    consecutiveNonVehicleTransitionSamples =
+                                        0
+
+                                    lastNonVehicleTransitionSampleElapsedMs =
+                                        0L
+
+                                    sustainedOnFootSinceElapsedMs =
+                                        0L
 
                                     Log.i(
                                         TAG,
@@ -661,9 +946,23 @@ class VehicleActivityFilter(
                                     transitionBicycleActive =
                                         true
 
-                                    markVehicleEvidenceLocked(
-                                        now,
-                                    )
+                                    transitionCandidateStartedAtElapsedMs =
+                                        now
+
+                                    consecutiveNonVehicleTransitionSamples =
+                                        0
+
+                                    lastNonVehicleTransitionSampleElapsedMs =
+                                        0L
+
+                                    sustainedOnFootSinceElapsedMs =
+                                        0L
+
+                                    consecutiveOnFootSamples =
+                                        0
+
+                                    lastOnFootCandidateAtElapsedMs =
+                                        0L
 
                                     Log.i(
                                         TAG,
@@ -676,6 +975,15 @@ class VehicleActivityFilter(
 
                                     transitionBicycleActive =
                                         false
+
+                                    transitionCandidateStartedAtElapsedMs =
+                                        0L
+
+                                    consecutiveNonVehicleTransitionSamples =
+                                        0
+
+                                    lastNonVehicleTransitionSampleElapsedMs =
+                                        0L
 
                                     Log.i(
                                         TAG,
@@ -768,9 +1076,7 @@ class VehicleActivityFilter(
             )
 
             /*
-             * Always prioritize vehicle evidence.
-             *
-             * Activity Recognition may report overlapping activities.
+             * Vehicle evidence always has priority.
              */
             if (
                 vehicleConfidence >=
@@ -787,8 +1093,20 @@ class VehicleActivityFilter(
                 consecutiveVehicleSamples =
                     REQUIRED_VEHICLE_SAMPLES
 
+                consecutiveNonVehicleTransitionSamples =
+                    0
+
+                lastNonVehicleTransitionSampleElapsedMs =
+                    0L
+
                 consecutiveOnFootSamples =
                     0
+
+                sustainedOnFootSinceElapsedMs =
+                    0L
+
+                lastOnFootCandidateAtElapsedMs =
+                    0L
 
                 Log.i(
                     TAG,
@@ -825,9 +1143,20 @@ class VehicleActivityFilter(
 
                 lastVehicleCandidateAtElapsedMs =
                     now
+                consecutiveNonVehicleTransitionSamples =
+                    0
+
+                lastNonVehicleTransitionSampleElapsedMs =
+                    0L
 
                 consecutiveOnFootSamples =
                     0
+
+                sustainedOnFootSinceElapsedMs =
+                    0L
+
+                lastOnFootCandidateAtElapsedMs =
+                    0L
 
                 if (
                     consecutiveVehicleSamples >=
@@ -847,39 +1176,153 @@ class VehicleActivityFilter(
             }
 
             /*
-             * Never let a noisy ON_FOOT sample override an active
-             * Transition IN_VEHICLE / ON_BICYCLE boundary.
+             * Stale Transition candidate recovery.
+             *
+             * A Transition ENTER remains HOLD until fresh Sampling
+             * corroborates vehicle movement. Repeated fresh samples
+             * with low vehicle confidence and at least some pedestrian
+             * evidence can release a stale transition.
+             *
+             * This never creates steps.
              */
             if (
-                transitionVehicleActive ||
-                transitionBicycleActive
+                (transitionVehicleActive ||
+                        transitionBicycleActive) &&
+                vehicleConfidence <
+                MODERATE_VEHICLE_CONFIDENCE &&
+                onFootConfidence > 0
             ) {
 
-                consecutiveOnFootSamples =
-                    0
+                val previousNonVehicleSampleElapsedMs =
+                    lastNonVehicleTransitionSampleElapsedMs
 
-                return
+                val nonVehicleContinuityValid =
+                    previousNonVehicleSampleElapsedMs > 0L &&
+                            now -
+                            previousNonVehicleSampleElapsedMs <=
+                            VEHICLE_SAMPLE_WINDOW_MS
+
+                if (
+                    nonVehicleContinuityValid
+                ) {
+                    consecutiveNonVehicleTransitionSamples +=
+                        1
+                } else {
+                    consecutiveNonVehicleTransitionSamples =
+                        1
+                }
+
+                lastNonVehicleTransitionSampleElapsedMs =
+                    now
+
+                if (
+                    consecutiveNonVehicleTransitionSamples >=
+                    REQUIRED_NON_VEHICLE_TRANSITION_SAMPLES
+                ) {
+
+                    val candidateAgeMs =
+                        if (
+                            transitionCandidateStartedAtElapsedMs > 0L
+                        ) {
+                            now -
+                                    transitionCandidateStartedAtElapsedMs
+                        } else {
+                            0L
+                        }
+
+                    Log.i(
+                        TAG,
+                        "Stale transition candidate cleared. " +
+                                "samples=$consecutiveNonVehicleTransitionSamples " +
+                                "ageMs=$candidateAgeMs " +
+                                "vehicleConf=$vehicleConfidence " +
+                                "onFootConf=$onFootConfidence",
+                    )
+
+                    transitionVehicleActive =
+                        false
+
+                    transitionBicycleActive =
+                        false
+
+                    transitionCandidateStartedAtElapsedMs =
+                        0L
+
+                    consecutiveNonVehicleTransitionSamples =
+                        0
+
+                    lastNonVehicleTransitionSampleElapsedMs =
+                        0L
+
+                    sustainedOnFootSinceElapsedMs =
+                        0L
+
+                    consecutiveOnFootSamples =
+                        0
+
+                    lastOnFootCandidateAtElapsedMs =
+                        0L
+
+                    lastVehicleCandidateAtElapsedMs =
+                        0L
+
+                    unresolvedVehicleEvidenceElapsedMs =
+                        0L
+                }
+
+                if (
+                    transitionVehicleActive ||
+                    transitionBicycleActive
+                ) {
+                    return
+                }
             }
 
+            /*
+             * Strong pedestrian evidence.
+             *
+             * This NEVER creates steps.
+             */
             if (
                 onFootConfidence >=
                 STRONG_ON_FOOT_CONFIDENCE
             ) {
 
+                val previousOnFootSampleElapsedMs =
+                    lastOnFootCandidateAtElapsedMs
+
+                /*
+                 * IMPORTANT:
+                 * Calculate continuity BEFORE overwriting the previous
+                 * sample timestamp.
+                 */
+                val onFootContinuityValid =
+                    previousOnFootSampleElapsedMs > 0L &&
+                            now -
+                            previousOnFootSampleElapsedMs <=
+                            ON_FOOT_CONTINUITY_GAP_MS
+
                 if (
-                    lastOnFootCandidateAtElapsedMs == 0L ||
-                    now -
-                    lastOnFootCandidateAtElapsedMs >
-                    ON_FOOT_SAMPLE_WINDOW_MS
+                    onFootContinuityValid
                 ) {
 
-                    consecutiveOnFootSamples =
+                    consecutiveOnFootSamples +=
                         1
 
                 } else {
 
-                    consecutiveOnFootSamples +=
+                    consecutiveOnFootSamples =
                         1
+
+                    sustainedOnFootSinceElapsedMs =
+                        if (
+                            transitionVehicleActive ||
+                            transitionBicycleActive
+                        ) {
+                            now
+                        } else {
+                            0L
+                        }
                 }
 
                 lastOnFootCandidateAtElapsedMs =
@@ -889,21 +1332,57 @@ class VehicleActivityFilter(
                     0
 
                 /*
-                 * Require repeated pedestrian evidence before
-                 * clearing provisional vehicle uncertainty.
+                 * When a Transition vehicle state is active, begin
+                 * / continue recovery evaluation immediately here.
+                 *
+                 * We intentionally do NOT bypass the vehicle block
+                 * after only one ON_FOOT result.
                  */
+                if (
+                    transitionVehicleActive ||
+                    transitionBicycleActive
+                ) {
+
+                    updateTransitionRecoveryLocked(
+                        nowElapsedMs = now,
+                    )
+
+                    Log.d(
+                        TAG,
+                        "Pedestrian recovery evidence. " +
+                                "samples=$consecutiveOnFootSamples " +
+                                "since=$sustainedOnFootSinceElapsedMs " +
+                                "vehicleActive=${transitionVehicleActive || transitionBicycleActive}",
+                    )
+
+                    return
+                }
+
+                /*
+                 * Sampling-only vehicle state can be cleared after
+                 * repeated strong pedestrian evidence and sufficient
+                 * time since the last vehicle evidence.
+                 */
+                val vehicleEvidenceAgeMs =
+                    if (
+                        lastVehicleEvidenceElapsedMs > 0L
+                    ) {
+                        now -
+                                lastVehicleEvidenceElapsedMs
+                    } else {
+                        Long.MAX_VALUE
+                    }
+
                 if (
                     consecutiveOnFootSamples >=
                     REQUIRED_ON_FOOT_SAMPLES &&
-                    (
-                            lastVehicleEvidenceElapsedMs == 0L ||
-                                    now -
-                                    lastVehicleEvidenceElapsedMs >=
-                                    MIN_TIME_AFTER_VEHICLE_EVIDENCE_MS
-                            )
+                    vehicleEvidenceAgeMs >=
+                    MIN_TIME_AFTER_VEHICLE_EVIDENCE_MS
                 ) {
 
-                    if (samplingVehicleBlocked) {
+                    if (
+                        samplingVehicleBlocked
+                    ) {
 
                         Log.i(
                             TAG,
@@ -925,10 +1404,9 @@ class VehicleActivityFilter(
             }
 
             /*
-             * STILL / UNKNOWN / TILTING intentionally do not
-             * clear a vehicle block.
+             * STILL / UNKNOWN / TILTING do not clear vehicle state.
              *
-             * This is essential for stop-and-go traffic.
+             * This is important for stop-and-go traffic.
              */
         }
     }
@@ -945,8 +1423,7 @@ class VehicleActivityFilter(
         /*
          * Transition EXIT is authoritative.
          *
-         * Clear the provisional sampling state so genuine walking
-         * can resume without waiting for several additional samples.
+         * Genuine walking can resume immediately.
          */
         samplingVehicleBlocked =
             false
@@ -965,15 +1442,24 @@ class VehicleActivityFilter(
 
         unresolvedVehicleEvidenceElapsedMs =
             0L
+
+        sustainedOnFootSinceElapsedMs =
+            0L
     }
 
     private fun markVehicleEvidenceLocked(
         nowElapsedMs: Long,
     ) {
 
+        /*
+         * Historical evidence used for pending-step protection.
+         */
         lastVehicleEvidenceElapsedMs =
             nowElapsedMs
 
+        /*
+         * Current unresolved evidence used by movement evaluation.
+         */
         unresolvedVehicleEvidenceElapsedMs =
             nowElapsedMs
     }
@@ -1039,6 +1525,29 @@ class VehicleActivityFilter(
 
     private fun buildDebugSummaryLocked(): String {
 
+        val now =
+            SystemClock.elapsedRealtime()
+
+        val vehicleEvidenceAgeMs =
+            if (
+                lastVehicleEvidenceElapsedMs > 0L
+            ) {
+                now -
+                        lastVehicleEvidenceElapsedMs
+            } else {
+                -1L
+            }
+
+        val pedestrianDurationMs =
+            if (
+                sustainedOnFootSinceElapsedMs > 0L
+            ) {
+                now -
+                        sustainedOnFootSinceElapsedMs
+            } else {
+                0L
+            }
+
         return buildString {
 
             append(
@@ -1064,6 +1573,22 @@ class VehicleActivityFilter(
             append(
                 " onFootConf=$lastOnFootConfidence",
             )
+
+            append(
+                " onFootSamples=$consecutiveOnFootSamples",
+            )
+
+            append(
+                " pedestrianDurationMs=$pedestrianDurationMs",
+            )
+
+            append(
+                " vehicleEvidenceAgeMs=$vehicleEvidenceAgeMs",
+            )
+
+            append(
+                " lastSamplingResult=$lastSamplingResultElapsedMs",
+            )
         }
     }
 
@@ -1074,6 +1599,15 @@ class VehicleActivityFilter(
 
         transitionBicycleActive =
             false
+
+        transitionCandidateStartedAtElapsedMs =
+            0L
+
+        consecutiveNonVehicleTransitionSamples =
+            0
+
+        lastNonVehicleTransitionSampleElapsedMs =
+            0L
 
         samplingVehicleBlocked =
             false
@@ -1104,6 +1638,9 @@ class VehicleActivityFilter(
 
         lastOnFootConfidence =
             0
+
+        sustainedOnFootSinceElapsedMs =
+            0L
 
         transitionRequestResolved =
             false
@@ -1179,34 +1716,58 @@ class VehicleActivityFilter(
             4402
 
         /*
-         * Sampling is secondary only.
-         *
-         * Transition API remains the primary sticky vehicle signal.
+         * Activity Sampling API interval.
          */
         private const val SAMPLING_INTERVAL_MS =
             10_000L
 
         /*
-         * Strong single sample:
-         * immediately provisional vehicle.
+         * Strong vehicle evidence.
          */
         private const val HIGH_VEHICLE_CONFIDENCE =
             75
 
         /*
-         * Moderate vehicle evidence:
-         * hold steps and wait for another sample.
+         * Moderate vehicle evidence.
          */
         private const val MODERATE_VEHICLE_CONFIDENCE =
             55
 
+        /*
+         * Strong pedestrian evidence.
+         */
         private const val STRONG_ON_FOOT_CONFIDENCE =
             70
 
+        /*
+         * Sampling vehicle confirmation.
+         */
         private const val REQUIRED_VEHICLE_SAMPLES =
             2
 
+        /*
+         * Fresh non-vehicle Sampling results required to clear a
+         * stale Transition ENTER candidate.
+         */
+        private const val REQUIRED_NON_VEHICLE_TRANSITION_SAMPLES =
+            3
+
+        /*
+         * Sampling-only vehicle block can clear after two strong
+         * pedestrian observations.
+         */
         private const val REQUIRED_ON_FOOT_SAMPLES =
+            2
+
+        /*
+         * Stale Transition recovery is intentionally stricter than
+         * sampling-only recovery.
+         *
+         * Four strong pedestrian samples at ~10-second sampling
+         * intervals produce approximately 30 seconds of sustained
+         * evidence.
+         */
+        private const val REQUIRED_ON_FOOT_SAMPLES_FOR_RECOVERY =
             2
 
         private const val VEHICLE_SAMPLE_WINDOW_MS =
@@ -1221,8 +1782,30 @@ class VehicleActivityFilter(
         private const val UNCERTAIN_VEHICLE_HOLD_MS =
             20_000L
 
+        /*
+          * Once strong pedestrian evidence is observed,
+          * do not keep the user blocked for a full minute.
+          *
+          * Vehicle evidence must still be recent enough to matter,
+          * but genuine walking should recover quickly.
+          */
         private const val MIN_TIME_AFTER_VEHICLE_EVIDENCE_MS =
-            12_000L
+            20_000L
+
+        /*
+         * Maximum allowed gap between strong pedestrian observations.
+         */
+        private const val ON_FOOT_CONTINUITY_GAP_MS =
+            30_000L
+
+        /*
+         * Two strong ON_FOOT samples are normally ~10 seconds apart.
+         *
+         * Twenty seconds gives a short safety window while avoiding
+         * the 60-90 second false-negative behaviour seen in testing.
+         */
+        private const val SUSTAINED_ON_FOOT_DURATION_MS =
+            90_000L
 
         private const val SAMPLING_RESULT_FRESH_MS =
             25_000L
@@ -1230,7 +1813,7 @@ class VehicleActivityFilter(
         /*
          * Safety valve only for Sampling API.
          *
-         * Transition vehicle state never expires here.
+         * Transition vehicle recovery is handled separately.
          */
         private const val SAMPLING_BLOCK_STALE_MS =
             180_000L
@@ -1238,8 +1821,9 @@ class VehicleActivityFilter(
         /**
          * Pure movement decision used by snapshot() and unit tests.
          *
-         * Does not credit steps. TYPE_STEP_COUNTER remains the
-         * only production step source.
+         * Does not credit steps.
+         *
+         * TYPE_STEP_COUNTER remains the only production step source.
          */
         internal fun evaluateMovement(
             started: Boolean,
@@ -1256,6 +1840,14 @@ class VehicleActivityFilter(
             samplingRequestActive: Boolean,
         ): VehicleMovementEvaluation {
 
+            /*
+             * If Activity Recognition is unavailable, this filter
+             * cannot prove vehicle movement.
+             *
+             * Therefore do not manufacture a vehicle block here.
+             *
+             * TYPE_STEP_COUNTER remains the step source.
+             */
             if (
                 !started ||
                 !recognitionAvailable
@@ -1273,35 +1865,50 @@ class VehicleActivityFilter(
                 )
             }
 
-            if (transitionVehicleActive) {
+            /*
+             * Primary Transition vehicle state.
+             */
+            if (
+                transitionVehicleActive
+            ) {
 
                 return VehicleMovementEvaluation(
                     decision =
-                        StepMovementDecision.REJECT,
+                        StepMovementDecision.HOLD,
 
                     reason =
                         "TRANSITION_IN_VEHICLE",
 
                     vehicleRisk =
-                        true,
+                        false,
                 )
             }
 
-            if (transitionBicycleActive) {
+            /*
+             * Primary Transition bicycle state.
+             */
+            if (
+                transitionBicycleActive
+            ) {
 
                 return VehicleMovementEvaluation(
                     decision =
-                        StepMovementDecision.REJECT,
+                        StepMovementDecision.HOLD,
 
                     reason =
                         "TRANSITION_ON_BICYCLE",
 
                     vehicleRisk =
-                        true,
+                        false,
                 )
             }
 
-            if (samplingVehicleBlocked) {
+            /*
+             * Secondary Sampling vehicle state.
+             */
+            if (
+                samplingVehicleBlocked
+            ) {
 
                 return VehicleMovementEvaluation(
                     decision =
@@ -1315,13 +1922,18 @@ class VehicleActivityFilter(
                 )
             }
 
+            /*
+             * Recent unresolved vehicle evidence gets a short HOLD.
+             */
             val unresolvedVehicleRisk =
                 unresolvedVehicleEvidenceElapsedMs > 0L &&
                         nowElapsedMs -
                         unresolvedVehicleEvidenceElapsedMs <=
                         UNCERTAIN_VEHICLE_HOLD_MS
 
-            if (unresolvedVehicleRisk) {
+            if (
+                unresolvedVehicleRisk
+            ) {
 
                 return VehicleMovementEvaluation(
                     decision =
@@ -1348,6 +1960,9 @@ class VehicleActivityFilter(
                         lastVehicleConfidence <
                         MODERATE_VEHICLE_CONFIDENCE
 
+            /*
+             * Initial warmup.
+             */
             val stillWarmingUp =
                 nowElapsedMs -
                         startedAtElapsedMs <
@@ -1371,12 +1986,10 @@ class VehicleActivityFilter(
             }
 
             /*
-             * Tracking often starts while the user is already in a
-             * vehicle. Wait for the first sampling result before
-             * treating hardware deltas as walking.
+             * Tracking can start while already inside a vehicle.
              *
-             * Bound the wait so missing Activity Recognition cannot
-             * permanently block genuine walking.
+             * Wait for the first sampling result before trusting the
+             * initial hardware delta.
              */
             val awaitingFirstSample =
                 samplingRequestActive &&
@@ -1386,7 +1999,9 @@ class VehicleActivityFilter(
                         INITIAL_CLASSIFICATION_WARMUP_MS +
                         SAMPLING_RESULT_FRESH_MS
 
-            if (awaitingFirstSample) {
+            if (
+                awaitingFirstSample
+            ) {
 
                 return VehicleMovementEvaluation(
                     decision =
