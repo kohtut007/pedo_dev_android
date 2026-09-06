@@ -89,6 +89,21 @@ abstract class DailyStepDao {
         endDate: String,
     ): Flow<Int>
 
+    @Query(
+        """
+        SELECT COALESCE(
+            SUM(step_count),
+            0
+        )
+        FROM daily_steps
+        WHERE date BETWEEN :startDate AND :endDate
+        """
+    )
+    abstract suspend fun getTotalForRange(
+        startDate: String,
+        endDate: String,
+    ): Int
+
     @Transaction
     open suspend fun addSteps(
         date: String,

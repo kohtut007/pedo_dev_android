@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
-import java.time.LocalDate
+import java.time.YearMonth
 
 class HomeViewModel(
     application: Application,
@@ -39,7 +39,7 @@ class HomeViewModel(
 
     init {
 
-        observeTodaySteps()
+        observeCurrentMonthSteps()
     }
 
     fun initializeTracking() {
@@ -94,23 +94,13 @@ class HomeViewModel(
             )
     }
 
-    private fun observeTodaySteps() {
+    private fun observeCurrentMonthSteps() {
 
         viewModelScope.launch {
 
             repository
-                .observeTodaySteps()
-                .combine(
-                    counterStateStore
-                        .observeRecoveredUnvalidatedSteps(
-                            LocalDate.now().toString(),
-                        ),
-                ) { steps, recoveredSteps ->
-
-                    steps to recoveredSteps
-                }
-                .collect {
-                        (steps, recoveredSteps) ->
+                .observeCurrentMonthSteps()
+                .collect { steps ->
 
                     _uiState.value =
                         _uiState.value.copy(
@@ -118,7 +108,7 @@ class HomeViewModel(
                                 steps,
 
                             recoveredUnvalidatedSteps =
-                                recoveredSteps,
+                                0,
 
                             lastUpdatedAt =
                                 System.currentTimeMillis(),

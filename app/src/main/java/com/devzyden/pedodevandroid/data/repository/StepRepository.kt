@@ -38,7 +38,7 @@ class StepRepository(
             ) != null
     }
 
-    fun observeTodaySteps():
+    fun observeCurrentMonthSteps():
             Flow<Int> {
 
         return dailyStepDao
@@ -47,14 +47,12 @@ class StepRepository(
             )
             .map {
 
-                /*
-                 * This Flow can live across midnight inside the
-                 * ForegroundService. Always resolve the actual
-                 * current date when Room invalidates the query.
-                 */
+                val currentMonth = YearMonth.now()
+                
                 dailyStepDao
-                    .getStepCount(
-                        today(),
+                    .getTotalForRange(
+                        startDate = currentMonth.atDay(1).toString(),
+                        endDate = currentMonth.atEndOfMonth().toString()
                     )
                     .coerceAtLeast(0)
             }

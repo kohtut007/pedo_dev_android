@@ -64,6 +64,21 @@ class TrackingPreference(
                 .apply()
         }
 
+    var isVehicleActive: Boolean
+        get() =
+            prefs.getBoolean(
+                KEY_IS_VEHICLE_ACTIVE,
+                false,
+            )
+        set(value) {
+            prefs.edit()
+                .putBoolean(
+                    KEY_IS_VEHICLE_ACTIVE,
+                    value,
+                )
+                .apply()
+        }
+
     companion object {
 
         private const val PREF_NAME =
@@ -77,5 +92,8 @@ class TrackingPreference(
 
         private const val KEY_MANUFACTURER_SETUP_PENDING_CONFIRMATION =
             "manufacturer_setup_pending_confirmation"
+
+        private const val KEY_IS_VEHICLE_ACTIVE =
+            "is_vehicle_active"
     }
 }

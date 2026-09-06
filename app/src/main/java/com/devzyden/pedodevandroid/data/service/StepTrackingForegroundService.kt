@@ -62,6 +62,12 @@ class StepTrackingForegroundService :
     private var currentDebugText =
         ""
 
+    private var lastNotificationSteps =
+        -1
+
+    private var lastNotificationStatus =
+        ""
+
     private val serviceInstanceId =
         Integer.toHexString(
             System.identityHashCode(this),
@@ -378,6 +384,16 @@ class StepTrackingForegroundService :
     private fun updateNotification(
         reason: String,
     ) {
+
+        if (
+            currentSteps == lastNotificationSteps &&
+            currentStatus == lastNotificationStatus
+        ) {
+            return
+        }
+
+        lastNotificationSteps = currentSteps
+        lastNotificationStatus = currentStatus
 
         val manager =
             getSystemService(

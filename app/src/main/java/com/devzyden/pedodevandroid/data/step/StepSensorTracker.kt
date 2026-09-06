@@ -661,63 +661,6 @@ class StepSensorTracker(
                     previousCounter
                         ?: currentCounter
 
-                if (isFirstReadingAfterStart) {
-
-                    counterStateStore
-                        .recordRecoveredDelta(
-                            value = currentCounter,
-                            date = currentDate,
-                            observedAtEpochMs =
-                                observedAtEpochMs,
-                            observedElapsedRealtimeMs =
-                                observedElapsedRealtimeMs,
-                            recoveredDelta =
-                                decision.rawDelta,
-                        )
-
-                    clearPending()
-
-                    lastAcceptedDelta =
-                        0
-
-                    lastIgnoredDelta =
-                        0
-
-                    lastRecoveredUnvalidatedDelta =
-                        decision.rawDelta
-
-                    lastStatus =
-                        "Recovered ${decision.rawDelta} unvalidated steps"
-
-                    listener.onStatusChanged(
-                        lastStatus,
-                    )
-
-                    val storedToday =
-                        repository.getTodaySteps()
-
-                    notifyDebug(
-                        rawCounter = currentCounter,
-                        previousCounter = knownPreviousCounter,
-                        delta = decision.rawDelta,
-                        reason = "RECOVERY_SAME_DAY_UNVALIDATED",
-                        movement = movementContext(),
-                    )
-
-                    logRecovery(
-                        previousCounter = knownPreviousCounter,
-                        currentCounter = currentCounter,
-                        rawDelta = decision.rawDelta,
-                        storedToday = storedToday,
-                        recoveredDelta = decision.rawDelta,
-                        reason = "RECOVERY_SAME_DAY_UNVALIDATED",
-                        sameDay = true,
-                        possibleSensorReset = false,
-                    )
-
-                    return
-                }
-
                 /*
                  * Always consume the hardware raw counter before
                  * ACCEPT / HOLD / REJECT so rejected movement cannot
@@ -1566,10 +1509,11 @@ class StepSensorTracker(
             45_000L
 
         /*
-         * Safety cap for unverified steps.
+         * Safety cap for unverified steps. Increased to 5000 to safely hold 
+         * recovered deltas during initial vehicle filter warm-up.
          */
         private const val MAX_PENDING_STEPS =
-            250
+            5_000
 
         private const val PENDING_RECHECK_INTERVAL_MS =
             3_000L

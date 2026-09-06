@@ -50,6 +50,9 @@ class VehicleActivityFilter(
     private val appContext =
         context.applicationContext
 
+    private val trackingPreference =
+        com.devzyden.pedodevandroid.data.preference.TrackingPreference(appContext)
+
     private val stateLock =
         Any()
 
@@ -184,6 +187,13 @@ class VehicleActivityFilter(
             }
 
             resetRecognitionStateLocked()
+
+            if (trackingPreference.isVehicleActive) {
+                samplingVehicleBlocked = true
+                consecutiveVehicleSamples = REQUIRED_VEHICLE_SAMPLES
+                lastVehicleEvidenceElapsedMs = SystemClock.elapsedRealtime()
+                Log.i(TAG, "Restored vehicle active state from preferences.")
+            }
 
             started = true
             recognitionAvailable = true
@@ -373,6 +383,10 @@ class VehicleActivityFilter(
                     samplingRequestActive =
                         samplingRequestActive,
                 )
+
+            if (evaluated.vehicleRisk != trackingPreference.isVehicleActive) {
+                trackingPreference.isVehicleActive = evaluated.vehicleRisk
+            }
 
             return StepMovementContext(
                 decision =
